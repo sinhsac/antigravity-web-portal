@@ -1080,7 +1080,7 @@
     let pillClass = 'tool-pill-read';
     let badgeIco = '📖';
     let badgeTitle = 'Đọc file';
-    if (name === 'edit_file' || name === 'replace_file_content' || name === 'multi_replace_file_content') {
+    if (name === 'edit_file' || name === 'replace_file_content' || name === 'multi_replace_file_content' || name === 'sed_file') {
       pillClass = 'tool-pill-edit';
       badgeIco = '✏️';
       badgeTitle = 'Sửa file';
@@ -1102,8 +1102,13 @@
     if (args.StartLine || args.EndLine) {
       chips.push(`L${args.StartLine || 1}-${args.EndLine || 'end'}`);
     }
-    if (Array.isArray(args.Edits) && args.Edits.length > 0) {
-      chips.push(`${args.Edits.length}x`);
+    const multiCount = Array.isArray(args.Edits)
+      ? args.Edits.length
+      : Array.isArray(args.ReplacementChunks)
+        ? args.ReplacementChunks.length
+        : 0;
+    if (multiCount > 0) {
+      chips.push(`${multiCount}x`);
     }
     if (args.Query || args.Pattern) {
       chips.push(`"${String(args.Query || args.Pattern).slice(0, 32)}"`);
@@ -1151,42 +1156,96 @@
       body.appendChild(pre);
     }
 
-    // Nice red/green diff preview for edit_file
-    if (name === 'edit_file' || name === 'replace_file_content' || name === 'multi_replace_file_content') {
-      const editPairs = Array.isArray(args.Edits)
-        ? args.Edits
-        : args.Target !== undefined || args.Replacement !== undefined
-          ? [{ Target: args.Target, Replacement: args.Replacement }]
-          : args.TargetContent !== undefined
-            ? [{ Target: args.TargetContent, Replacement: args.ReplacementContent }]
-            : [];
-      for (const pair of editPairs.slice(0, 6)) {
-        const diffWrap = document.createElement('div');
-        diffWrap.className = 'tool-diff-pair';
-        if (pair.Target) {
-          const del = document.createElement('pre');
-          del.className = 'tool-diff-del';
-          del.textContent = `- ${String(pair.Target).slice(0, 1200)}`;
-          diffWrap.appendChild(del);
-        }
-        if (pair.Replacement !== undefined) {
-          const add = document.createElement('pre');
-          add.className = 'tool-diff-add';
-          add.textContent = `+ ${String(pair.Replacement).slice(0, 1200)}`;
-          diffWrap.appendChild(add);
-        }
-        body.appendChild(diffWrap);
+    let renderedDetail = false;
+
+    // Nice red/green diff preview for ALL edit variants (edit_file, replace_file_content, multi_replace_file_content)
+    if (name === 'edit_file' || name === 'replace_file_content' || name === 'multi_replace_file_content' || name === 'sed_file') {
+      let editPairs = [];
+      if (Array.isArray(args.Edits)) {
+        editPairs = args.Edits.map((e) => ({
+          Target: e.Target ?? e.TargetContent,
+          Replacement: e.Replacement ?? e.ReplacementContent,
+          StartLine: e.StartLine,
+          EndLine: e.EndLine,
+        }));
+      } else if (Array.isArray(args.ReplacementChunks)) {
+        editPairs = args.ReplacementChunks.map((e) => ({
+          Target: e.TargetContent ?? e.Target,
+          Replacement: e.ReplacementContent ?? e.Replacement,
+          StartLine: e.StartLine,
+          EndLine: e.EndLine,
+        }));
+      } else if (args.Target !== undefined || args.Replacement !== undefined) {
+        editPairs = [{ Target: args.Target, Replacement: args.Replacement, StartLine: args.StartLine, EndLine: args.EndLine }];
+      } else if (args.TargetContent !== undefined || args.ReplacementContent !== undefined) {
+        editPairs = [{ Target: args.TargetContent, Replacement: args.ReplacementContent, StartLine: args.StartLine, EndLine: args.EndLine }];
       }
-    } else if ((name === 'write_file' || name === 'write_to_file') && args.Content) {
-      const lbl = document.createElement('div');
-      lbl.className = 'tool-label';
-      lbl.textContent = 'Nội dung ghi';
-      const pre = document.createElement('pre');
-      pre.className = 'tool-pre';
-      const contentStr = String(args.Content);
-      pre.textContent = contentStr.length > 2500 ? contentStr.slice(0, 2500) + '\n... [rút gọn]' : contentStr;
-      body.appendChild(lbl);
-      body.appendChild(pre);
+
+      if (editPairs.length > 0) {
+        renderedDetail = true;
+        const lbl = document.createElement('div');
+        lbl.className = 'tool-label';
+        lbl.textContent = `Chi tiết thay đổi (${editPairs.length} vùng)`;
+        body.appendChild(lbl);
+
+        for (const pair of editPairs.slice(0, 20)) {
+          const diffWrap = document.createElement('div');
+          diffWrap.className = 'tool-diff-pair';
+          if (pair.StartLine || pair.EndLine) {
+            const lineTag = document.createElement('div');
+            lineTag.className = 'tool-label';
+            lineTag.style.padding = '4px 10px 0';
+            lineTag.textContent = `Dòng ${pair.StartLine || '?'} - ${pair.EndLine || '?'}`;
+            diffWrap.appendChild(lineTag);
+          }
+          if (pair.Target !== undefined && String(pair.Target).length > 0) {
+            const del = document.createElement('pre');
+            del.className = 'tool-diff-del';
+            const tStr = String(pair.Target);
+            del.textContent = `- ${tStr.length > 4000 ? tStr.slice(0, 4000) + '\n... [rút gọn]' : tStr}`;
+            diffWrap.appendChild(del);
+          }
+          if (pair.Replacement !== undefined) {
+            const add = document.createElement('pre');
+            add.className = 'tool-diff-add';
+            const rStr = String(pair.Replacement);
+            add.textContent = `+ ${rStr.length > 4000 ? rStr.slice(0, 4000) + '\n... [rút gọn]' : rStr}`;
+            diffWrap.appendChild(add);
+          }
+          body.appendChild(diffWrap);
+        }
+      }
+    } else if (name === 'write_file' || name === 'write_to_file') {
+      const writtenContent = args.Content ?? args.CodeContent;
+      if (writtenContent !== undefined && String(writtenContent).length > 0) {
+        renderedDetail = true;
+        const lbl = document.createElement('div');
+        lbl.className = 'tool-label';
+        lbl.textContent = 'Nội dung ghi vào file';
+        const pre = document.createElement('pre');
+        pre.className = 'tool-pre';
+        const contentStr = String(writtenContent);
+        pre.textContent = contentStr.length > 8000 ? contentStr.slice(0, 8000) + '\n... [rút gọn]' : contentStr;
+        body.appendChild(lbl);
+        body.appendChild(pre);
+      }
+    }
+
+    // Fallback: always show full parameters JSON if no specialized diff/content was rendered (e.g. sed_file, grep_search, unknown keys)
+    if (!renderedDetail && args && Object.keys(args).length > 0) {
+      const otherEntries = Object.entries(args).filter(
+        ([k]) => !['Path', 'TargetFile', 'AbsolutePath', 'DirectoryPath'].includes(k)
+      );
+      if (otherEntries.length > 0) {
+        const lbl = document.createElement('div');
+        lbl.className = 'tool-label';
+        lbl.textContent = 'Chi tiết tham số';
+        const pre = document.createElement('pre');
+        pre.className = 'tool-pre';
+        pre.textContent = JSON.stringify(Object.fromEntries(otherEntries), null, 2);
+        body.appendChild(lbl);
+        body.appendChild(pre);
+      }
     }
 
     if (tool.output) {
@@ -1225,6 +1284,7 @@
       'edit_file',
       'replace_file_content',
       'multi_replace_file_content',
+      'sed_file',
       'write_file',
       'write_to_file',
       'list_dir',
