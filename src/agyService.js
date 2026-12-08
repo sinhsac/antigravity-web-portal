@@ -337,6 +337,75 @@ function listConversations({ q = '', limit = 100 } = {}) {
   return list;
 }
 
+function normalizeToolArgs(rawArgs) {
+  if (!rawArgs) return {};
+  let obj = rawArgs;
+  if (typeof obj === 'string') {
+    try {
+      obj = JSON.parse(obj);
+    } catch {
+      return { value: rawArgs };
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+  const normalized = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (typeof v === 'string') {
+      const trimmed = v.trim();
+      // agy transcript.jsonl stores each arg value as a JSON-encoded string (e.g. "\"/path\"", "[{...}]", "5000")
+      if (
+        (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+        (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
+        (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+        trimmed === 'true' ||
+        trimmed === 'false' ||
+        /^-?\d+(\.\d+)?$/.test(trimmed)
+      ) {
+        try {
+          normalized[k] = JSON.parse(trimmed);
+          continue;
+        } catch {
+          // keep original string
+        }
+      }
+    }
+    normalized[k] = v;
+  }
+  return normalized;
+}
+
+function summarizeToolStatusText(toolName, rawParams, isDone) {
+  const name = String(toolName || 'tool');
+  const args = normalizeToolArgs(rawParams);
+  if (name === 'run_command') {
+    const cmd = String(args.CommandLine || args.command || '').trim();
+    const label = args.toolSummary || (cmd ? cmd.slice(0, 60) : 'lệnh');
+    return isDone ? `Chạy xong: ${label}` : `Đang chạy: ${label}`;
+  }
+  if (name === 'update_steps' && Array.isArray(args.steps)) {
+    const done = args.steps.filter((s) => s.status === 'done').length;
+    return `Tiến độ: ${done}/${args.steps.length} bước hoàn tất`;
+  }
+  const filePath = args.Path || args.TargetFile || args.AbsolutePath || args.DirectoryPath || args.SearchPath || '';
+  if (filePath) {
+    const base = path.basename(String(filePath));
+    const verbMap = {
+      read_file: 'đọc',
+      view_file: 'đọc',
+      edit_file: 'sửa',
+      replace_file_content: 'sửa',
+      multi_replace_file_content: 'sửa',
+      write_file: 'ghi',
+      write_to_file: 'ghi',
+      list_dir: 'xem thư mục',
+      grep_search: 'tìm trong',
+    };
+    const verb = verbMap[name] || name;
+    return isDone ? `Đã ${verb} ${base}` : `Đang ${verb} ${base}...`;
+  }
+  return isDone ? `Hoàn tất ${name}` : `Đang chạy ${name}...`;
+}
+
 function cleanUserPromptText(raw) {
   if (!raw) return '';
   const str = String(raw);
@@ -477,7 +546,7 @@ function getConversationTranscript(conversationId) {
             const toolBlock = {
               type: 'tool',
               name: tc.name || 'tool',
-              args: tc.args || tc.parameters || {},
+              args: normalizeToolArgs(tc.args || tc.parameters || {}),
               output: '',
               status: 'done',
               stepIndex: step.step_index,
@@ -840,10 +909,11 @@ function startChatRun(options) {
     } else if (parsed.event === 'step_update' && parsed.step_update) {
       const su = parsed.step_update;
       if (su.step_type === 'tool') {
-        runState.lastStatusText =
+        runState.lastStatusText = summarizeToolStatusText(
+          su.tool_name || su.tool_info?.name,
+          su.tool_info?.parameters,
           su.state === 'DONE'
-            ? `Hoàn tất ${su.tool_name || 'tool'}...`
-            : `Đang chạy ${su.tool_name || 'tool'}...`;
+        );
       } else if (su.step_type === 'agent_response') {
         if (su.thinking_delta) runState.lastStatusText = 'Đang suy luận...';
         if (su.text_delta) runState.lastStatusText = 'Đang trả lời...';

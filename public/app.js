@@ -837,6 +837,106 @@
     return wrap;
   }
 
+  function normalizeToolArgs(rawArgs) {
+    if (!rawArgs) return {};
+    let obj = rawArgs;
+    if (typeof obj === 'string') {
+      try {
+        obj = JSON.parse(obj);
+      } catch {
+        return { value: rawArgs };
+      }
+    }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (typeof v === 'string') {
+        const trimmed = v.trim();
+        if (
+          (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+          (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
+          (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+          trimmed === 'true' ||
+          trimmed === 'false' ||
+          /^-?\d+(\.\d+)?$/.test(trimmed)
+        ) {
+          try {
+            out[k] = JSON.parse(trimmed);
+            continue;
+          } catch {
+            // keep string
+          }
+        }
+      }
+      out[k] = v;
+    }
+    return out;
+  }
+
+  function splitFilePath(rawPath) {
+    const full = String(rawPath || '').trim().replace(/\/+$/, '');
+    if (!full) return { fileName: '', dirDisplay: '', fullPath: '' };
+    const idx = full.lastIndexOf('/');
+    const fileName = idx >= 0 ? full.slice(idx + 1) : full;
+    let dir = idx >= 0 ? full.slice(0, idx) || '/' : '.';
+    // Shorten standard workspace root prefix for readability on mobile
+    const prefixes = [
+      '/var/www/html/sites/sunbabe/public_html/',
+      '/var/www/html/sites/sunbabe/',
+    ];
+    for (const p of prefixes) {
+      if (dir === p.slice(0, -1)) {
+        dir = p.includes('public_html') ? 'public_html/' : '~/';
+        break;
+      }
+      if (dir.startsWith(p)) {
+        dir = dir.slice(p.length) + '/';
+        break;
+      }
+    }
+    if (!dir.endsWith('/')) dir += '/';
+    return { fileName, dirDisplay: dir, fullPath: full };
+  }
+
+  function parseCommandExitCode(output) {
+    if (!output) return null;
+    const m = String(output).match(/Command exited with code\s+(-?\d+)/i);
+    return m ? Number(m[1]) : null;
+  }
+
+  function formatToolLiveStatus(toolName, rawParams, isDone) {
+    const name = String(toolName || 'tool');
+    const args = normalizeToolArgs(rawParams);
+    if (name === 'run_command') {
+      const cmd = String(args.CommandLine || args.command || '').trim();
+      const label = args.toolSummary || (cmd ? cmd.slice(0, 55) : 'lệnh');
+      return isDone ? `Chạy xong: ${label}` : `Đang chạy lệnh: ${label}`;
+    }
+    if (name === 'update_steps' && Array.isArray(args.steps)) {
+      const done = args.steps.filter((s) => s.status === 'done').length;
+      return `Tiến độ: ${done}/${args.steps.length} bước hoàn tất`;
+    }
+    const fp = args.Path || args.TargetFile || args.AbsolutePath || args.DirectoryPath || args.SearchPath || args.SearchDirectory;
+    if (fp) {
+      const { fileName, dirDisplay } = splitFilePath(fp);
+      const actionMap = {
+        read_file: 'đọc file',
+        view_file: 'đọc file',
+        edit_file: 'sửa file',
+        replace_file_content: 'sửa file',
+        multi_replace_file_content: 'sửa file',
+        write_file: 'ghi file',
+        write_to_file: 'ghi file',
+        list_dir: 'xem thư mục',
+        grep_search: 'tìm trong',
+        find_by_name: 'tìm file trong',
+      };
+      const act = actionMap[name] || name;
+      return isDone ? `Đã ${act}: ${fileName} (${dirDisplay})` : `Đang ${act}: ${fileName} (${dirDisplay})...`;
+    }
+    return isDone ? `Hoàn tất ${name}, đang phân tích...` : `Đang thực thi ${name}...`;
+  }
+
   function summarizeToolArgs(name, args) {
     if (!args || typeof args !== 'object') return '';
     if (args.CommandLine) return String(args.CommandLine);
@@ -847,33 +947,322 @@
     return vals.length ? vals[0].slice(0, 90) : '';
   }
 
-  function createToolBlockEl(tool) {
-    const details = document.createElement('details');
-    details.className = `tool-block${tool.status === 'active' ? ' tool-active' : ''}`;
-    const summary = document.createElement('summary');
-    const icon = tool.status === 'active'
-      ? '<span class="spinner"></span>'
-      : '<span style="color: var(--green);">✓</span>';
-    const argPreview = summarizeToolArgs(tool.name, tool.args);
-    const durText = tool.durationSeconds ? `${tool.durationSeconds.toFixed(1)}s` : '';
+  function createStepsCardEl(steps, isActive = false) {
+    const list = Array.isArray(steps) ? steps : [];
+    const total = list.length;
+    const doneCount = list.filter((s) => s.status === 'done').length;
+    const pct = total > 0 ? Math.round((doneCount / total) * 100) : 0;
 
+    const card = document.createElement('div');
+    card.className = 'steps-card';
+    card.dataset.toolType = 'update_steps';
+
+    const header = document.createElement('div');
+    header.className = 'steps-header';
+    header.innerHTML = `
+      <span class="steps-title">📋 Tiến độ thực hiện</span>
+      <span class="steps-counter">${doneCount}/${total} xong${pct === 100 ? ' ✓' : ''}</span>
+    `;
+    card.appendChild(header);
+
+    const track = document.createElement('div');
+    track.className = 'steps-progress-track';
+    track.innerHTML = `<div class="steps-progress-fill" style="width:${pct}%"></div>`;
+    card.appendChild(track);
+
+    const rows = document.createElement('div');
+    rows.className = 'steps-list';
+
+    const statusMeta = {
+      done: { ico: '✓', label: 'Xong' },
+      in_progress: { ico: '<span class="spinner"></span>', label: 'Đang chạy' },
+      pending: { ico: '○', label: 'Chờ' },
+      failed: { ico: '✕', label: 'Lỗi' },
+      skipped: { ico: '–', label: 'Bỏ qua' },
+    };
+
+    for (const s of list) {
+      const st = statusMeta[s.status] ? s.status : 'pending';
+      // If loaded from completed history and a step was still marked in_progress, keep honest label
+      const meta = statusMeta[st];
+      const row = document.createElement('div');
+      row.className = `step-row step-${st}`;
+      row.innerHTML = `
+        <span class="step-ico">${meta.ico}</span>
+        <span class="step-text">${escapeHtml(s.title || '')}</span>
+        <span class="step-badge step-badge-${st}">${meta.label}</span>
+      `;
+      rows.appendChild(row);
+    }
+
+    card.appendChild(rows);
+    return card;
+  }
+
+  function createCommandCardEl(tool, args) {
+    const cmd = String(args.CommandLine || args.command || '').trim();
+    const summaryTitle = String(args.toolSummary || '').trim();
+    const exitCode = tool.status === 'active' ? null : parseCommandExitCode(tool.output);
+    const isErr = exitCode !== null && exitCode !== 0;
+
+    const details = document.createElement('details');
+    details.className = `tool-block tool-cmd${tool.status === 'active' ? ' tool-active' : ''}${isErr ? ' tool-failed' : ''}`;
+
+    const statusIcon =
+      tool.status === 'active'
+        ? '<span class="spinner"></span>'
+        : isErr
+          ? '<span style="color: var(--red);">✕</span>'
+          : '<span style="color: var(--green);">✓</span>';
+
+    const exitBadge =
+      exitCode !== null
+        ? `<span class="tool-meta-chip ${isErr ? 'tool-exit-err' : 'tool-exit-ok'}">exit ${exitCode}</span>`
+        : '';
+    const durText = tool.durationSeconds ? `<span class="tool-dur">${tool.durationSeconds.toFixed(1)}s</span>` : '';
+
+    const summary = document.createElement('summary');
     summary.innerHTML = `
-      ${icon}
-      <span class="tool-name">${escapeHtml(tool.name || 'tool')}</span>
-      <span class="tool-summary-arg">${escapeHtml(argPreview)}</span>
-      <span class="tool-dur">${escapeHtml(durText)}</span>
+      <span class="tool-status-ico">${statusIcon}</span>
+      <span class="tool-ico-badge tool-pill-cmd" title="Chạy lệnh">$_</span>
+      <span class="tool-summary-arg">${escapeHtml(summaryTitle || cmd || 'run_command')}</span>
+      ${exitBadge}
+      ${durText}
+    `;
+    details.appendChild(summary);
+
+    // Always-visible command preview strip so user sees EXACTLY what command runs without clicking!
+    if (cmd) {
+      const preview = document.createElement('div');
+      preview.className = 'tool-cmd-preview';
+      preview.innerHTML = `<span class="cmd-dollar">$</span><span class="tool-cmd-preview-text">${escapeHtml(cmd)}</span>`;
+      details.appendChild(preview);
+    }
+
+    const body = document.createElement('div');
+    body.className = 'tool-body';
+    if (cmd) {
+      const lbl = document.createElement('div');
+      lbl.className = 'tool-label';
+      lbl.textContent = 'Lệnh thực thi';
+      const pre = document.createElement('pre');
+      pre.className = 'tool-pre';
+      pre.textContent = `$ ${cmd}`;
+      body.appendChild(lbl);
+      body.appendChild(pre);
+    }
+    if (tool.output) {
+      const lbl = document.createElement('div');
+      lbl.className = 'tool-label';
+      lbl.textContent = 'Kết quả đầu ra';
+      const pre = document.createElement('pre');
+      pre.className = 'tool-pre';
+      pre.textContent = tool.output;
+      body.appendChild(lbl);
+      body.appendChild(pre);
+    }
+    details.appendChild(body);
+    return details;
+  }
+
+  function createFileToolCardEl(tool, args) {
+    const name = String(tool.name || '');
+    const rawPath =
+      args.Path ||
+      args.TargetFile ||
+      args.AbsolutePath ||
+      args.DirectoryPath ||
+      args.SearchPath ||
+      args.SearchDirectory ||
+      '';
+    const { fileName, dirDisplay, fullPath } = splitFilePath(rawPath);
+
+    let pillClass = 'tool-pill-read';
+    let badgeIco = '📖';
+    let badgeTitle = 'Đọc file';
+    if (name === 'edit_file' || name === 'replace_file_content' || name === 'multi_replace_file_content') {
+      pillClass = 'tool-pill-edit';
+      badgeIco = '✏️';
+      badgeTitle = 'Sửa file';
+    } else if (name === 'write_file' || name === 'write_to_file') {
+      pillClass = 'tool-pill-write';
+      badgeIco = '📝';
+      badgeTitle = 'Ghi file';
+    } else if (name === 'list_dir') {
+      pillClass = 'tool-pill-dir';
+      badgeIco = '📁';
+      badgeTitle = 'Xem thư mục';
+    } else if (name === 'grep_search' || name === 'find_by_name') {
+      pillClass = 'tool-pill-search';
+      badgeIco = '🔍';
+      badgeTitle = 'Tìm kiếm';
+    }
+
+    const chips = [];
+    if (args.StartLine || args.EndLine) {
+      chips.push(`L${args.StartLine || 1}-${args.EndLine || 'end'}`);
+    }
+    if (Array.isArray(args.Edits) && args.Edits.length > 0) {
+      chips.push(`${args.Edits.length}x`);
+    }
+    if (args.Query || args.Pattern) {
+      chips.push(`"${String(args.Query || args.Pattern).slice(0, 32)}"`);
+    }
+
+    const details = document.createElement('details');
+    details.className = `tool-block tool-file${tool.status === 'active' ? ' tool-active' : ''}`;
+
+    const statusIcon =
+      tool.status === 'active'
+        ? '<span class="spinner"></span>'
+        : '<span style="color: var(--green);">✓</span>';
+    const durText = tool.durationSeconds ? `<span class="tool-dur">${tool.durationSeconds.toFixed(1)}s</span>` : '';
+
+    const primaryDisplay = fileName || fullPath || name;
+    const chipsHtml = chips.map((c) => `<span class="tool-meta-chip">${escapeHtml(c)}</span>`).join('');
+
+    const summary = document.createElement('summary');
+    summary.title = fullPath ? `${badgeTitle}: ${fullPath}` : badgeTitle;
+    summary.innerHTML = `
+      <span class="tool-status-ico">${statusIcon}</span>
+      <span class="tool-ico-badge ${pillClass}" title="${escapeHtml(badgeTitle)}">${badgeIco}</span>
+      <span class="tool-main-info">
+        <span class="tool-primary-line">
+          <span class="tool-file-name">${escapeHtml(primaryDisplay)}</span>
+          ${chipsHtml}
+        </span>
+        ${dirDisplay ? `<span class="tool-file-dir">${escapeHtml(dirDisplay)}</span>` : ''}
+      </span>
+      ${durText}
     `;
     details.appendChild(summary);
 
     const body = document.createElement('div');
     body.className = 'tool-body';
-    if (tool.args && Object.keys(tool.args).length > 0) {
+
+    if (fullPath) {
+      const lbl = document.createElement('div');
+      lbl.className = 'tool-label';
+      lbl.textContent = 'Đường dẫn đầy đủ';
+      const pre = document.createElement('pre');
+      pre.className = 'tool-pre';
+      pre.textContent = fullPath;
+      body.appendChild(lbl);
+      body.appendChild(pre);
+    }
+
+    // Nice red/green diff preview for edit_file
+    if (name === 'edit_file' || name === 'replace_file_content' || name === 'multi_replace_file_content') {
+      const editPairs = Array.isArray(args.Edits)
+        ? args.Edits
+        : args.Target !== undefined || args.Replacement !== undefined
+          ? [{ Target: args.Target, Replacement: args.Replacement }]
+          : args.TargetContent !== undefined
+            ? [{ Target: args.TargetContent, Replacement: args.ReplacementContent }]
+            : [];
+      for (const pair of editPairs.slice(0, 6)) {
+        const diffWrap = document.createElement('div');
+        diffWrap.className = 'tool-diff-pair';
+        if (pair.Target) {
+          const del = document.createElement('pre');
+          del.className = 'tool-diff-del';
+          del.textContent = `- ${String(pair.Target).slice(0, 1200)}`;
+          diffWrap.appendChild(del);
+        }
+        if (pair.Replacement !== undefined) {
+          const add = document.createElement('pre');
+          add.className = 'tool-diff-add';
+          add.textContent = `+ ${String(pair.Replacement).slice(0, 1200)}`;
+          diffWrap.appendChild(add);
+        }
+        body.appendChild(diffWrap);
+      }
+    } else if ((name === 'write_file' || name === 'write_to_file') && args.Content) {
+      const lbl = document.createElement('div');
+      lbl.className = 'tool-label';
+      lbl.textContent = 'Nội dung ghi';
+      const pre = document.createElement('pre');
+      pre.className = 'tool-pre';
+      const contentStr = String(args.Content);
+      pre.textContent = contentStr.length > 2500 ? contentStr.slice(0, 2500) + '\n... [rút gọn]' : contentStr;
+      body.appendChild(lbl);
+      body.appendChild(pre);
+    }
+
+    if (tool.output) {
+      const lbl = document.createElement('div');
+      lbl.className = 'tool-label';
+      lbl.textContent = 'Kết quả';
+      const pre = document.createElement('pre');
+      pre.className = 'tool-pre';
+      pre.textContent = tool.output;
+      body.appendChild(lbl);
+      body.appendChild(pre);
+    }
+
+    details.appendChild(body);
+    return details;
+  }
+
+  function createToolBlockEl(tool) {
+    const name = String(tool.name || 'tool');
+    const args = normalizeToolArgs(tool.args);
+
+    // 1. update_steps -> Interactive Checklist Card
+    if (name === 'update_steps' && Array.isArray(args.steps)) {
+      return createStepsCardEl(args.steps, tool.status === 'active');
+    }
+
+    // 2. run_command -> Command Execution Card with visible `$ command` preview
+    if (name === 'run_command') {
+      return createCommandCardEl(tool, args);
+    }
+
+    // 3. File & directory tools -> File Name + Folder Path card
+    const fileTools = new Set([
+      'read_file',
+      'view_file',
+      'edit_file',
+      'replace_file_content',
+      'multi_replace_file_content',
+      'write_file',
+      'write_to_file',
+      'list_dir',
+      'grep_search',
+      'find_by_name',
+    ]);
+    if (fileTools.has(name)) {
+      return createFileToolCardEl(tool, args);
+    }
+
+    // 4. Generic fallback tool card
+    const details = document.createElement('details');
+    details.className = `tool-block${tool.status === 'active' ? ' tool-active' : ''}`;
+    const summary = document.createElement('summary');
+    const icon =
+      tool.status === 'active'
+        ? '<span class="spinner"></span>'
+        : '<span style="color: var(--green);">✓</span>';
+    const argPreview = summarizeToolArgs(name, args);
+    const durText = tool.durationSeconds ? `<span class="tool-dur">${tool.durationSeconds.toFixed(1)}s</span>` : '';
+
+    summary.innerHTML = `
+      <span class="tool-status-ico">${icon}</span>
+      <span class="tool-pill tool-pill-generic">${escapeHtml(name)}</span>
+      <span class="tool-summary-arg">${escapeHtml(argPreview)}</span>
+      ${durText}
+    `;
+    details.appendChild(summary);
+
+    const body = document.createElement('div');
+    body.className = 'tool-body';
+    if (args && Object.keys(args).length > 0) {
       const lbl = document.createElement('div');
       lbl.className = 'tool-label';
       lbl.textContent = 'Tham số';
       const pre = document.createElement('pre');
       pre.className = 'tool-pre';
-      pre.textContent = typeof tool.args === 'string' ? tool.args : JSON.stringify(tool.args, null, 2);
+      pre.textContent = JSON.stringify(args, null, 2);
       body.appendChild(lbl);
       body.appendChild(pre);
     }
@@ -921,11 +1310,23 @@
     blocksWrap.style.flexDirection = 'column';
     blocksWrap.style.gap = '10px';
 
+    let latestStepsCardEl = null;
     for (const block of msg.blocks || []) {
       if (block.type === 'thinking') {
         blocksWrap.appendChild(createThinkingBlockEl(block.text));
       } else if (block.type === 'tool') {
-        blocksWrap.appendChild(createToolBlockEl(block));
+        const el = createToolBlockEl(block);
+        // Consolidate multiple update_steps calls within the same turn into one live-updated checklist card
+        if (block.name === 'update_steps' && el.dataset.toolType === 'update_steps') {
+          if (latestStepsCardEl) {
+            latestStepsCardEl.replaceWith(el);
+          } else {
+            blocksWrap.appendChild(el);
+          }
+          latestStepsCardEl = el;
+        } else {
+          blocksWrap.appendChild(el);
+        }
       } else if (block.type === 'text') {
         const md = document.createElement('div');
         md.className = 'markdown-body';
@@ -1065,17 +1466,31 @@
       return entry;
     };
 
+    let liveStepsCardEl = null;
     const updateToolStep = (stepIndex, su) => {
-      const key = `tool-${stepIndex}`;
       const info = su.tool_info || {};
+      const toolName = su.tool_name || info.name || 'tool';
       const toolObj = {
-        name: su.tool_name || info.name || 'tool',
+        name: toolName,
         args: info.parameters || {},
         output: info.output || '',
         status: su.state === 'DONE' ? 'done' : 'active',
         durationSeconds: su.duration_seconds || null,
       };
       const newEl = createToolBlockEl(toolObj);
+
+      // Keep a single live-updating checklist card per turn for update_steps
+      if (toolName === 'update_steps' && newEl.dataset.toolType === 'update_steps') {
+        if (liveStepsCardEl) {
+          liveStepsCardEl.replaceWith(newEl);
+        } else {
+          blocksWrap.appendChild(newEl);
+        }
+        liveStepsCardEl = newEl;
+        return;
+      }
+
+      const key = `tool-${stepIndex}`;
       const prev = stepNodes.get(key);
       if (prev) {
         if (prev.el.open) newEl.open = true;
@@ -1162,10 +1577,11 @@
 
           if (su.step_type === 'tool') {
             updateToolStep(idx, su);
-            els.streamStatusText.textContent =
+            els.streamStatusText.textContent = formatToolLiveStatus(
+              su.tool_name || su.tool_info?.name,
+              su.tool_info?.parameters,
               su.state === 'DONE'
-                ? `Hoàn tất ${su.tool_name || 'tool'}, đang phân tích...`
-                : `Đang thực thi ${su.tool_name || 'tool'}...`;
+            );
             scrollToBottom();
           } else if (su.step_type === 'agent_response') {
             if (su.thinking_delta) {
