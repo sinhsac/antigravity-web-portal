@@ -1,7 +1,8 @@
 {
-  "name": "myai-agy-web",
+  "name": "antigravity-web-portal",
   "version": "1.0.0",
-  "description": "Web chat & direct machine control portal for Antigravity CLI (agy) at myai.hotrogiaiphapso.info, integrated with hotrogiaiphapso.info Auth & Services",
+  "license": "MIT",
+  "description": "Self-hosted web chat and server control portal for Antigravity CLI (agy) with SSE streaming, background runs, quick shell, file browser, and admin-only JWT auth",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
