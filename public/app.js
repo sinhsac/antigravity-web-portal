@@ -71,6 +71,10 @@
     btnMobileNewChat: $('btn-mobile-new-chat'),
     topbarControls: $('topbar-controls'),
     btnCloseControls: $('btn-close-controls'),
+    btnSheetSystem: $('btn-sheet-system'),
+    btnSheetFiles: $('btn-sheet-files'),
+    btnSheetTheme: $('btn-sheet-theme'),
+    btnScrollBottom: $('btn-scroll-bottom'),
     selectCwd: $('select-cwd'),
     selectModel: $('select-model'),
     selectMode: $('select-mode'),
@@ -1611,6 +1615,11 @@
   }
 
   function openControlsSheet() {
+    // Dismiss iOS keyboard first so bottom sheet opens smoothly without overlap
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
+    closeMobileSidebar();
     els.topbarControls?.classList.add('sheet-open');
     els.controlsBackdrop?.classList.remove('hidden');
   }
@@ -1626,6 +1635,9 @@
   }
 
   els.btnToggleSidebar.addEventListener('click', () => {
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
     closeControlsSheet();
     const open = els.sidebar.classList.toggle('open');
     els.sidebarBackdrop.classList.toggle('hidden', !open);
@@ -1636,6 +1648,94 @@
   els.btnMobileSettings?.addEventListener('click', openControlsSheet);
   els.btnCloseControls?.addEventListener('click', closeControlsSheet);
   els.controlsBackdrop?.addEventListener('click', closeControlsSheet);
+
+  els.btnSheetSystem?.addEventListener('click', () => {
+    closeControlsSheet();
+    openSystemModal();
+  });
+  els.btnSheetFiles?.addEventListener('click', () => {
+    closeControlsSheet();
+    els.modalFiles.classList.remove('hidden');
+    loadFileDir(els.selectCwd.value || '/var/www/html/sites/sunbabe/public_html');
+  });
+  els.btnSheetTheme?.addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme') || 'light';
+    applyTheme(cur === 'light' ? 'dark' : 'light');
+  });
+
+  // Floating scroll-to-bottom button
+  function updateScrollBottomBtn() {
+    if (!els.btnScrollBottom) return;
+    const dist = els.chatScroll.scrollHeight - els.chatScroll.scrollTop - els.chatScroll.clientHeight;
+    const hidden = els.messagesList.classList.contains('hidden') || dist < 180;
+    els.btnScrollBottom.classList.toggle('hidden', hidden);
+  }
+  els.chatScroll.addEventListener('scroll', updateScrollBottomBtn, { passive: true });
+  els.btnScrollBottom?.addEventListener('click', () => {
+    els.chatScroll.scrollTo({ top: els.chatScroll.scrollHeight, behavior: 'smooth' });
+  });
+
+  // Tap chat area on mobile to smoothly dismiss iOS keyboard
+  els.chatScroll.addEventListener('click', (e) => {
+    if (window.innerWidth > 900) return;
+    if (e.target.closest('button, a, summary, input, textarea, select, pre, code')) return;
+    if (document.activeElement === els.promptInput) {
+      els.promptInput.blur();
+    }
+  });
+
+  // Native iOS Safari touch gestures: swipe left to close sidebar, swipe down to close settings sheet
+  let touchStartX = 0;
+  let touchStartY = 0;
+  els.sidebar.addEventListener('touchstart', (e) => {
+    touchStartX = e.touches[0].clientX;
+    touchStartY = e.touches[0].clientY;
+  }, { passive: true });
+  els.sidebar.addEventListener('touchend', (e) => {
+    const dx = e.changedTouches[0].clientX - touchStartX;
+    const dy = Math.abs(e.changedTouches[0].clientY - touchStartY);
+    if (dx < -65 && dy < 60 && els.sidebar.classList.contains('open')) {
+      closeMobileSidebar();
+    }
+  }, { passive: true });
+
+  let sheetStartY = 0;
+  els.topbarControls?.addEventListener('touchstart', (e) => {
+    if (els.topbarControls.scrollTop <= 0) {
+      sheetStartY = e.touches[0].clientY;
+    } else {
+      sheetStartY = 0;
+    }
+  }, { passive: true });
+  els.topbarControls?.addEventListener('touchend', (e) => {
+    if (!sheetStartY) return;
+    const dy = e.changedTouches[0].clientY - sheetStartY;
+    if (dy > 75 && els.topbarControls.classList.contains('sheet-open')) {
+      closeControlsSheet();
+    }
+    sheetStartY = 0;
+  }, { passive: true });
+
+  // iOS Safari Visual Viewport Fix (keeps Topbar pinned & Composer flush above virtual keyboard)
+  function initSafariViewportFix() {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const syncViewport = () => {
+      document.documentElement.style.setProperty('--app-height', `${Math.round(vv.height)}px`);
+      const keyboardLikelyOpen = window.innerHeight - vv.height > 120;
+      document.body.classList.toggle('keyboard-open', keyboardLikelyOpen);
+      if (window.scrollY !== 0) {
+        window.scrollTo(0, 0);
+      }
+      if (keyboardLikelyOpen && !els.messagesList.classList.contains('hidden')) {
+        requestAnimationFrame(() => scrollToBottom(false));
+      }
+    };
+    vv.addEventListener('resize', syncViewport);
+    vv.addEventListener('scroll', syncViewport);
+    window.addEventListener('orientationchange', () => setTimeout(syncViewport, 200));
+    syncViewport();
+  }
 
   els.btnMobileTerminal?.addEventListener('click', () => {
     closeControlsSheet();
@@ -1764,7 +1864,8 @@
     }
   });
 
-  // Boot (default Light theme)
+  // Boot (default Light theme + iOS Safari viewport engine)
+  initSafariViewportFix();
   applyTheme(localStorage.getItem(STORAGE_THEME_KEY) || 'light');
   initSession();
 })();
