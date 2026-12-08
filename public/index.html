@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#ffffff" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>MyAI • Antigravity Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link id="hljs-theme" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github.min.css" />
+  <link rel="stylesheet" href="/styles.css?v=20261208-2" />
+</head>
+<body>
+  <!-- LOGIN SCREEN -->
+  <div id="login-view" class="login-view">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-logo">AGY</div>
+        <div>
+          <h1>MyAI Server Portal</h1>
+          <p class="muted">myai.hotrogiaiphapso.info</p>
+        </div>
+      </div>
+
+      <div class="auth-badge">
+        <span class="dot dot-green"></span>
+        <span>Xác thực Admin qua <strong>hotrogiaiphapso.info</strong></span>
+      </div>
+
+      <form id="login-form" class="login-form" autocomplete="on">
+        <label class="field">
+          <span>Tên đăng nhập</span>
+          <input id="login-username" name="username" type="text" required autocomplete="username" placeholder="admin" />
+        </label>
+        <label class="field">
+          <span>Mật khẩu</span>
+          <input id="login-password" name="password" type="password" required autocomplete="current-password" placeholder="••••••••" />
+        </label>
+        <div id="login-error" class="alert alert-error hidden"></div>
+        <button id="login-submit" type="submit" class="btn btn-primary btn-block">
+          Đăng nhập vào máy chủ
+        </button>
+      </form>
+
+      <p class="login-note">
+        Hệ thống nội bộ — chỉ duy nhất tài khoản quyền <strong>admin</strong> trên <code>hotrogiaiphapso.info</code> được phép sử dụng.
+      </p>
+    </div>
+  </div>
+
+  <!-- MAIN WORKSPACE -->
+  <div id="app-view" class="app-view hidden">
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+    <div id="controls-backdrop" class="sidebar-backdrop hidden"></div>
+
+    <!-- SIDEBAR -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="sidebar-brand">
+          <div class="brand-logo brand-logo-sm">AGY</div>
+          <div>
+            <div class="brand-title">MyAI • AGY</div>
+            <div id="host-badge" class="brand-sub">localhost</div>
+          </div>
+        </div>
+        <button id="btn-new-chat" class="btn btn-primary btn-sm" title="Cuộc trò chuyện mới">
+          + Mới
+        </button>
+      </div>
+
+      <div class="sidebar-search">
+        <input id="search-input" type="search" placeholder="Tìm lịch sử chat..." />
+        <button id="btn-refresh-list" class="icon-btn" title="Tải lại danh sách">↻</button>
+      </div>
+
+      <div id="active-runs-banner" class="active-runs-banner hidden"></div>
+
+      <div id="conv-list" class="conv-list">
+        <div class="conv-empty">Đang tải lịch sử...</div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="footer-actions">
+          <button id="btn-open-system" class="btn btn-ghost btn-xs" title="Thông tin Server, PM2, AGY Quota & Dịch vụ">
+            ⚙ Server
+          </button>
+          <button id="btn-open-files" class="btn btn-ghost btn-xs" title="Duyệt thư mục máy chủ">
+            📁 Files
+          </button>
+          <button id="btn-cloud-sync" class="btn btn-ghost btn-xs" title="Đồng bộ metadata từ hotrogiaiphapso.info">
+            ☁ Sync
+          </button>
+          <button id="btn-toggle-theme" class="btn btn-ghost btn-xs" title="Đổi giao diện Sáng / Tối">
+            🌙
+          </button>
+        </div>
+        <div class="user-card">
+          <div class="user-avatar" id="user-avatar">A</div>
+          <div class="user-meta">
+            <div id="user-name" class="user-name">admin</div>
+            <div id="user-role" class="user-role">admin • hotrogiaiphapso.info</div>
+          </div>
+          <button id="btn-logout" class="icon-btn icon-btn-danger" title="Đăng xuất">⎋</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- MAIN PANEL -->
+    <main class="main-panel">
+      <!-- TOPBAR -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="btn-toggle-sidebar" class="icon-btn mobile-only menu-btn" title="Mở lịch sử chat">
+            ☰
+            <span id="mobile-bg-badge" class="menu-bg-badge hidden"></span>
+          </button>
+          <div class="conv-title-col">
+            <div class="conv-title-wrap">
+              <h2 id="current-title" class="current-title" title="Bấm để đổi tên">Cuộc trò chuyện mới</h2>
+              <button id="btn-rename-current" class="icon-btn icon-btn-xs hidden" title="Đổi tên">✎</button>
+              <span id="current-id-badge" class="id-badge desktop-only hidden" title="Bấm để copy Conversation ID"></span>
+            </div>
+            <button id="mobile-meta-pill" type="button" class="mobile-meta-pill mobile-only" title="Chạm để đổi Model / Thư mục">
+              <span id="mobile-meta-text">Gemini 4 Neon • /public_html</span>
+              <span>▾</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Mobile quick right buttons -->
+        <div class="mobile-top-actions mobile-only">
+          <button id="btn-mobile-settings" type="button" class="icon-btn" title="Cấu hình Model & Thư mục">⚙</button>
+          <button id="btn-mobile-terminal" type="button" class="icon-btn" title="Quick Shell">&gt;_</button>
+          <button id="btn-mobile-new-chat" type="button" class="icon-btn icon-btn-primary" title="Chat mới">＋</button>
+        </div>
+
+        <!-- Controls: Inline on Desktop, Smooth Bottom Sheet on Mobile -->
+        <div id="topbar-controls" class="topbar-controls">
+          <div class="sheet-header mobile-only">
+            <div class="sheet-handle"></div>
+            <div class="sheet-title-row">
+              <span>Cấu hình phiên AGY</span>
+              <button id="btn-close-controls" type="button" class="btn btn-primary btn-xs">Xong</button>
+            </div>
+          </div>
+
+          <label class="ctrl-group">
+            <span class="ctrl-label mobile-only">Thư mục làm việc (CWD)</span>
+            <select id="select-cwd" class="ctrl-select ctrl-cwd" title="Thư mục làm việc (CWD)"></select>
+          </label>
+
+          <label class="ctrl-group">
+            <span class="ctrl-label mobile-only">Model AI</span>
+            <select id="select-model" class="ctrl-select ctrl-model" title="Model AI">
+              <option value="gemini-4-neon-high">Gemini 4 Neon (High)</option>
+            </select>
+          </label>
+
+          <label class="ctrl-group">
+            <span class="ctrl-label mobile-only">Chế độ thực thi</span>
+            <select id="select-mode" class="ctrl-select ctrl-mode" title="Chế độ quyền AGY">
+              <option value="dangerously-skip-permissions">Full Auto (Direct)</option>
+              <option value="auto">Auto</option>
+              <option value="accept-edits">Accept Edits</option>
+              <option value="plan">Plan Only</option>
+            </select>
+          </label>
+
+          <label class="ctrl-group">
+            <span class="ctrl-label mobile-only">Mức độ suy luận (Effort)</span>
+            <select id="select-effort" class="ctrl-select ctrl-effort" title="Mức độ suy luận (chỉ áp dụng khi model chưa có sẵn mức effort)">
+              <option value="">Effort: Auto</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+              <option value="xhigh">XHigh</option>
+            </select>
+          </label>
+
+          <button id="btn-toggle-terminal" type="button" class="btn btn-secondary btn-sm desktop-only" title="Mở Quick Terminal">
+            &gt;_ Shell
+          </button>
+        </div>
+      </header>
+
+      <!-- ARTIFACTS BAR (shown when conversation has artifacts) -->
+      <div id="artifacts-bar" class="artifacts-bar hidden"></div>
+
+      <!-- CHAT SCROLL AREA -->
+      <section id="chat-scroll" class="chat-scroll">
+        <div id="welcome-screen" class="welcome-screen">
+          <div class="welcome-hero">
+            <div class="brand-logo brand-logo-lg">AGY</div>
+            <h1>Xin chào! Sẵn sàng thao tác máy chủ</h1>
+            <p class="muted">
+              Chat trực tiếp với <code>agy</code> trên máy này không cần SSH. Tác vụ vẫn chạy ẩn ngay cả khi bạn khóa màn hình hay chuyển chat.
+            </p>
+          </div>
+
+          <div id="welcome-stats" class="welcome-stats"></div>
+
+          <div class="quick-prompts-section">
+            <div class="section-label">Tác vụ nhanh</div>
+            <div id="quick-prompts-grid" class="quick-prompts-grid"></div>
+          </div>
+        </div>
+
+        <div id="messages-list" class="messages-list hidden"></div>
+      </section>
+
+      <!-- QUICK TERMINAL DRAWER -->
+      <section id="terminal-drawer" class="terminal-drawer hidden">
+        <div class="terminal-header">
+          <div class="terminal-title">
+            <span>&gt;_ Quick Shell</span>
+            <code id="terminal-cwd-label">/var/www/html/sites/sunbabe/public_html</code>
+          </div>
+          <div class="terminal-presets">
+            <button type="button" class="chip" data-cmd="pm2 list">pm2 list</button>
+            <button type="button" class="chip" data-cmd="df -h / && free -h">disk &amp; ram</button>
+            <button type="button" class="chip" data-cmd="git status -sb">git status</button>
+            <button type="button" class="chip" data-cmd="ls -la">ls -la</button>
+            <button id="btn-clear-terminal" type="button" class="icon-btn icon-btn-xs" title="Xóa output">⌫</button>
+            <button id="btn-close-terminal" type="button" class="icon-btn icon-btn-xs" title="Đóng">✕</button>
+          </div>
+        </div>
+        <div id="terminal-output" class="terminal-output"></div>
+        <form id="terminal-form" class="terminal-input-row">
+          <span class="term-prompt">$</span>
+          <input id="terminal-input" type="text" placeholder="Nhập lệnh bash (VD: pm2 list)..." autocomplete="off" spellcheck="false" />
+          <button id="terminal-run-btn" type="submit" class="btn btn-primary btn-xs">Chạy</button>
+        </form>
+      </section>
+
+      <!-- COMPOSER -->
+      <footer class="composer-wrap">
+        <div id="stream-status-bar" class="stream-status-bar hidden">
+          <span class="spinner"></span>
+          <span id="stream-status-text">Đang kết nối tới agy...</span>
+          <span id="stream-timer" class="muted">0s</span>
+          <span class="bg-pill" title="Tác vụ chạy ngầm trên máy chủ ngay cả khi bạn đóng tab hoặc chuyển sang chat khác">● Chạy ẩn</span>
+        </div>
+
+        <form id="composer-form" class="composer-box">
+          <textarea
+            id="prompt-input"
+            rows="1"
+            placeholder="Nhắn cho AGY... (gõ /sh <lệnh> để chạy bash nhanh)"
+          ></textarea>
+          <div class="composer-actions">
+            <button id="btn-stop" type="button" class="btn btn-danger btn-sm hidden" title="Dừng tác vụ đang chạy">
+              ■ Dừng
+            </button>
+            <button id="btn-send" type="submit" class="btn btn-primary btn-sm btn-send" title="Gửi">
+              Gửi ↵
+            </button>
+          </div>
+        </form>
+      </footer>
+    </main>
+  </div>
+
+  <!-- MODAL: SYSTEM, QUOTA & HOTROGIAIPHAPSO SERVICES -->
+  <div id="modal-system" class="modal hidden">
+    <div class="modal-backdrop" data-close="modal-system"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3>Máy chủ, AGY Quota &amp; hotrogiaiphapso.info</h3>
+        <button class="icon-btn" data-close="modal-system">✕</button>
+      </div>
+      <div id="modal-system-body" class="modal-body">
+        <div class="muted">Đang tải dữ liệu...</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: FILE BROWSER -->
+  <div id="modal-files" class="modal hidden">
+    <div class="modal-backdrop" data-close="modal-files"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3>Duyệt thư mục máy chủ</h3>
+        <button class="icon-btn" data-close="modal-files">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="file-nav">
+          <button id="btn-file-up" class="btn btn-secondary btn-xs">⬆ Lên</button>
+          <input id="file-path-input" type="text" class="file-path-input" />
+          <button id="btn-file-go" class="btn btn-secondary btn-xs">Đi tới</button>
+          <button id="btn-file-set-cwd" class="btn btn-primary btn-xs">Đặt CWD</button>
+        </div>
+        <div id="file-list" class="file-list"></div>
+        <div id="file-preview-wrap" class="file-preview-wrap hidden">
+          <div class="file-preview-header">
+            <code id="file-preview-title"></code>
+            <button id="btn-close-preview" class="icon-btn icon-btn-xs">✕</button>
+          </div>
+          <pre id="file-preview-content" class="file-preview-content"></pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ARTIFACT PREVIEW -->
+  <div id="modal-artifact" class="modal hidden">
+    <div class="modal-backdrop" data-close="modal-artifact"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3 id="artifact-modal-title">Artifact</h3>
+        <button class="icon-btn" data-close="modal-artifact">✕</button>
+      </div>
+      <div id="artifact-modal-body" class="modal-body markdown-body"></div>
+    </div>
+  </div>
+
+  <!-- TOAST -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/marked@14.1.2/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.7/dist/purify.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/common.min.js"></script>
+  <script src="/app.js?v=20261208-2"></script>
+</body>
+</html>

@@ -1,0 +1,1770 @@
+(() => {
+  'use strict';
+
+  const STORAGE_TOKEN_KEY = 'myai_jwt_token';
+  const STORAGE_PREFS_KEY = 'myai_ui_prefs';
+  const STORAGE_LAST_CONV_KEY = 'myai_last_conv_id';
+  const STORAGE_THEME_KEY = 'myai_theme';
+
+  const state = {
+    token: localStorage.getItem(STORAGE_TOKEN_KEY) || '',
+    user: null,
+    conversations: [],
+    activeRuns: [],
+    currentConvId: null,
+    currentConv: null,
+    models: [],
+    workspaces: [],
+    quickPrompts: [],
+    systemInfo: null,
+    isStreaming: false,
+    activeRunId: null,
+    streamAbortController: null,
+    detachedByNav: false,
+    streamStartTime: 0,
+    streamTimerInterval: null,
+    activeRunsPoller: null,
+    termHistory: [],
+    termHistoryIdx: -1,
+    currentFileDir: '',
+  };
+
+  // DOM helpers
+  const $ = (id) => document.getElementById(id);
+
+  const els = {
+    loginView: $('login-view'),
+    appView: $('app-view'),
+    loginForm: $('login-form'),
+    loginUsername: $('login-username'),
+    loginPassword: $('login-password'),
+    loginError: $('login-error'),
+    loginSubmit: $('login-submit'),
+
+    sidebar: $('sidebar'),
+    sidebarBackdrop: $('sidebar-backdrop'),
+    controlsBackdrop: $('controls-backdrop'),
+    btnToggleSidebar: $('btn-toggle-sidebar'),
+    mobileBgBadge: $('mobile-bg-badge'),
+    hostBadge: $('host-badge'),
+    btnNewChat: $('btn-new-chat'),
+    searchInput: $('search-input'),
+    btnRefreshList: $('btn-refresh-list'),
+    activeRunsBanner: $('active-runs-banner'),
+    convList: $('conv-list'),
+    btnOpenSystem: $('btn-open-system'),
+    btnOpenFiles: $('btn-open-files'),
+    btnCloudSync: $('btn-cloud-sync'),
+    btnToggleTheme: $('btn-toggle-theme'),
+    userAvatar: $('user-avatar'),
+    userName: $('user-name'),
+    userRole: $('user-role'),
+    btnLogout: $('btn-logout'),
+
+    currentTitle: $('current-title'),
+    btnRenameCurrent: $('btn-rename-current'),
+    currentIdBadge: $('current-id-badge'),
+    mobileMetaPill: $('mobile-meta-pill'),
+    mobileMetaText: $('mobile-meta-text'),
+    btnMobileSettings: $('btn-mobile-settings'),
+    btnMobileTerminal: $('btn-mobile-terminal'),
+    btnMobileNewChat: $('btn-mobile-new-chat'),
+    topbarControls: $('topbar-controls'),
+    btnCloseControls: $('btn-close-controls'),
+    selectCwd: $('select-cwd'),
+    selectModel: $('select-model'),
+    selectMode: $('select-mode'),
+    selectEffort: $('select-effort'),
+    btnToggleTerminal: $('btn-toggle-terminal'),
+    artifactsBar: $('artifacts-bar'),
+    hljsTheme: $('hljs-theme'),
+
+    chatScroll: $('chat-scroll'),
+    welcomeScreen: $('welcome-screen'),
+    welcomeStats: $('welcome-stats'),
+    quickPromptsGrid: $('quick-prompts-grid'),
+    messagesList: $('messages-list'),
+
+    terminalDrawer: $('terminal-drawer'),
+    terminalCwdLabel: $('terminal-cwd-label'),
+    terminalOutput: $('terminal-output'),
+    terminalForm: $('terminal-form'),
+    terminalInput: $('terminal-input'),
+    terminalRunBtn: $('terminal-run-btn'),
+    btnClearTerminal: $('btn-clear-terminal'),
+    btnCloseTerminal: $('btn-close-terminal'),
+
+    streamStatusBar: $('stream-status-bar'),
+    streamStatusText: $('stream-status-text'),
+    streamTimer: $('stream-timer'),
+    composerForm: $('composer-form'),
+    promptInput: $('prompt-input'),
+    btnSend: $('btn-send'),
+    btnStop: $('btn-stop'),
+
+    modalSystem: $('modal-system'),
+    modalSystemBody: $('modal-system-body'),
+    modalFiles: $('modal-files'),
+    btnFileUp: $('btn-file-up'),
+    filePathInput: $('file-path-input'),
+    btnFileGo: $('btn-file-go'),
+    btnFileSetCwd: $('btn-file-set-cwd'),
+    fileList: $('file-list'),
+    filePreviewWrap: $('file-preview-wrap'),
+    filePreviewTitle: $('file-preview-title'),
+    filePreviewContent: $('file-preview-content'),
+    btnClosePreview: $('btn-close-preview'),
+    modalArtifact: $('modal-artifact'),
+    artifactModalTitle: $('artifact-modal-title'),
+    artifactModalBody: $('artifact-modal-body'),
+    toastContainer: $('toast-container'),
+  };
+
+  // ============================================================
+  // Utilities
+  // ============================================================
+
+  function getConversationIdFromUrl() {
+    const pathMatch = window.location.pathname.match(/^\/c\/([a-zA-Z0-9_-]{8,128})\/?$/);
+    if (pathMatch) return pathMatch[1];
+    const qp = new URLSearchParams(window.location.search).get('c');
+    if (qp && /^[a-zA-Z0-9_-]{8,128}$/.test(qp)) return qp;
+    return null;
+  }
+
+  function syncUrlToConversation(id, { replace = false } = {}) {
+    const targetUrl = id ? `/c/${encodeURIComponent(id)}` : '/';
+    const currentUrl = window.location.pathname + window.location.search;
+    if (currentUrl === targetUrl) return;
+    try {
+      if (replace) {
+        window.history.replaceState({ convId: id || null }, '', targetUrl);
+      } else {
+        window.history.pushState({ convId: id || null }, '', targetUrl);
+      }
+    } catch {
+      // ignore history errors
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function showToast(msg, type = 'info') {
+    const div = document.createElement('div');
+    div.className = `toast toast-${type}`;
+    div.textContent = msg;
+    els.toastContainer.appendChild(div);
+    setTimeout(() => {
+      div.style.opacity = '0';
+      div.style.transition = 'opacity 0.25s';
+      setTimeout(() => div.remove(), 260);
+    }, 3200);
+  }
+
+  function timeAgo(isoStr) {
+    if (!isoStr) return '';
+    const diff = Math.max(0, Date.now() - new Date(isoStr).getTime());
+    const sec = Math.floor(diff / 1000);
+    if (sec < 60) return 'vừa xong';
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min}p trước`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr}g trước`;
+    const day = Math.floor(hr / 24);
+    if (day < 30) return `${day}n trước`;
+    return new Date(isoStr).toLocaleDateString('vi-VN');
+  }
+
+  function formatUptime(sec) {
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    if (d > 0) return `${d}d ${h}h`;
+    if (h > 0) return `${h}h ${m}m`;
+    return `${m}m`;
+  }
+
+  function renderMarkdown(mdText) {
+    const raw = String(mdText || '');
+    if (window.marked && window.DOMPurify) {
+      window.marked.setOptions({ breaks: true, gfm: true });
+      const html = window.DOMPurify.sanitize(window.marked.parse(raw));
+      const wrap = document.createElement('div');
+      wrap.innerHTML = html;
+
+      // Enhance code blocks with highlight.js + copy button
+      wrap.querySelectorAll('pre').forEach((pre) => {
+        const code = pre.querySelector('code');
+        const langClass = code?.className || '';
+        const langMatch = langClass.match(/language-([a-z0-9_-]+)/i);
+        const lang = langMatch ? langMatch[1] : 'code';
+
+        if (code && window.hljs) {
+          try {
+            window.hljs.highlightElement(code);
+          } catch {
+            // ignore
+          }
+        }
+
+        const container = document.createElement('div');
+        container.className = 'code-block-wrap';
+        const bar = document.createElement('div');
+        bar.className = 'code-block-bar';
+        bar.innerHTML = `<span>${escapeHtml(lang)}</span><button type="button" class="code-copy-btn">Copy</button>`;
+        const copyBtn = bar.querySelector('.code-copy-btn');
+        copyBtn.addEventListener('click', () => {
+          navigator.clipboard?.writeText(code ? code.textContent : pre.textContent);
+          copyBtn.textContent = 'Copied!';
+          setTimeout(() => (copyBtn.textContent = 'Copy'), 1500);
+        });
+
+        pre.parentNode.insertBefore(container, pre);
+        container.appendChild(bar);
+        container.appendChild(pre);
+      });
+
+      return wrap;
+    }
+
+    const fallback = document.createElement('div');
+    fallback.style.whiteSpace = 'pre-wrap';
+    fallback.textContent = raw;
+    return fallback;
+  }
+
+  function loadLocalPrefs() {
+    try {
+      return JSON.parse(localStorage.getItem(STORAGE_PREFS_KEY) || '{}');
+    } catch {
+      return {};
+    }
+  }
+
+  function saveLocalPrefs() {
+    const prefs = {
+      model: els.selectModel.value,
+      mode: els.selectMode.value,
+      effort: els.selectEffort.value,
+      cwd: els.selectCwd.value,
+    };
+    localStorage.setItem(STORAGE_PREFS_KEY, JSON.stringify(prefs));
+  }
+
+  async function apiFetch(url, options = {}) {
+    const headers = {
+      Accept: 'application/json',
+      ...(options.headers || {}),
+    };
+    if (state.token) {
+      headers.Authorization = `Bearer ${state.token}`;
+    }
+    if (options.body && typeof options.body === 'object' && !(options.body instanceof FormData)) {
+      headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(options.body);
+    }
+
+    const res = await fetch(url, { ...options, headers });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && !url.includes('/api/auth/login')) {
+      handleForceLogout(data.error || 'Phiên đăng nhập đã hết hạn.');
+      throw new Error(data.error || 'Unauthorized');
+    }
+    if (!res.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  function scrollToBottom(force = false) {
+    const el = els.chatScroll;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+    if (force || nearBottom) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }
+
+  function autoResizeTextarea() {
+    const ta = els.promptInput;
+    ta.style.height = 'auto';
+    ta.style.height = Math.min(ta.scrollHeight, 200) + 'px';
+  }
+
+  // ============================================================
+  // Auth
+  // ============================================================
+
+  function showLogin(errorMsg = '') {
+    els.appView.classList.add('hidden');
+    els.loginView.classList.remove('hidden');
+    if (errorMsg) {
+      els.loginError.textContent = errorMsg;
+      els.loginError.classList.remove('hidden');
+    } else {
+      els.loginError.classList.add('hidden');
+    }
+  }
+
+  function handleForceLogout(msg) {
+    detachCurrentStream(true);
+    clearInterval(state.activeRunsPoller);
+    state.activeRunsPoller = null;
+    state.token = '';
+    state.user = null;
+    localStorage.removeItem(STORAGE_TOKEN_KEY);
+    showLogin(msg);
+  }
+
+  async function initSession() {
+    if (!state.token) {
+      showLogin();
+      return;
+    }
+    try {
+      const me = await apiFetch('/api/auth/me');
+      state.user = me.user;
+      enterWorkspace(me.defaults);
+    } catch (err) {
+      showLogin(err.message);
+    }
+  }
+
+  async function enterWorkspace(defaults = {}) {
+    els.loginView.classList.add('hidden');
+    els.appView.classList.remove('hidden');
+
+    const u = state.user || {};
+    els.userName.textContent = u.username || 'admin';
+    els.userRole.textContent = `${u.role || 'admin'} • ${u.plan || 'pro'} • hotrogiaiphapso.info`;
+    els.userAvatar.textContent = (u.username || 'A').slice(0, 1).toUpperCase();
+
+    const saved = loadLocalPrefs();
+    if (saved.mode || defaults.mode) els.selectMode.value = saved.mode || defaults.mode;
+    if (saved.effort || defaults.effort) els.selectEffort.value = saved.effort || defaults.effort;
+
+    // Load initial data in parallel
+    await Promise.allSettled([
+      loadSystemInfo(saved.cwd || defaults.cwd),
+      loadModels(saved.model || defaults.model),
+      loadPreferences(),
+      loadConversations(),
+    ]);
+
+    // Start lightweight background runs poller (4s)
+    clearInterval(state.activeRunsPoller);
+    state.activeRunsPoller = setInterval(pollActiveRuns, 4000);
+
+    // Restore exact session from URL (/c/<id>) first, then active background run, then last opened session
+    const urlConvId = getConversationIdFromUrl();
+    const lastConvId = localStorage.getItem(STORAGE_LAST_CONV_KEY);
+    if (urlConvId) {
+      await openConversation(urlConvId, { updateUrl: 'replace' });
+    } else if (state.activeRuns.length > 0) {
+      const preferredRun = state.activeRuns.find((r) => r.conversationId === lastConvId) || state.activeRuns[0];
+      if (preferredRun.conversationId) {
+        await openConversation(preferredRun.conversationId, { updateUrl: 'replace' });
+      } else {
+        await attachToStandaloneRun(preferredRun);
+      }
+    } else if (lastConvId && state.conversations.some((c) => c.id === lastConvId)) {
+      await openConversation(lastConvId, { updateUrl: 'replace' });
+    }
+  }
+
+  els.loginForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    els.loginError.classList.add('hidden');
+    els.loginSubmit.disabled = true;
+    els.loginSubmit.textContent = 'Đang xác thực...';
+
+    try {
+      const data = await apiFetch('/api/auth/login', {
+        method: 'POST',
+        body: {
+          username: els.loginUsername.value.trim(),
+          password: els.loginPassword.value,
+        },
+      });
+      state.token = data.token;
+      state.user = data.user;
+      localStorage.setItem(STORAGE_TOKEN_KEY, data.token);
+      els.loginPassword.value = '';
+      await initSession();
+      showToast(`Chào mừng ${data.user.username}!`, 'success');
+    } catch (err) {
+      els.loginError.textContent = err.message;
+      els.loginError.classList.remove('hidden');
+    } finally {
+      els.loginSubmit.disabled = false;
+      els.loginSubmit.textContent = 'Đăng nhập vào máy chủ';
+    }
+  });
+
+  els.btnLogout.addEventListener('click', async () => {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore
+    }
+    handleForceLogout('');
+    showToast('Đã đăng xuất', 'info');
+  });
+
+  // ============================================================
+  // Data Loading (Models, System, Preferences, Conversations)
+  // ============================================================
+
+  async function loadModels(preferredModel) {
+    try {
+      const data = await apiFetch('/api/agy/models');
+      state.models = data.models || [];
+      if (state.models.length > 0) {
+        els.selectModel.innerHTML = state.models
+          .map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.label)}</option>`)
+          .join('');
+        const target = preferredModel || data.defaultModel;
+        if (state.models.some((m) => m.id === target)) {
+          els.selectModel.value = target;
+        }
+        updateMobileMetaPill();
+      }
+    } catch (err) {
+      showToast('Không tải được danh sách model: ' + err.message, 'error');
+    }
+  }
+
+  function populateCwdSelect(workspaces, preferredCwd) {
+    state.workspaces = workspaces || [];
+    const options = state.workspaces.map(
+      (w) => `<option value="${escapeHtml(w.path)}">${escapeHtml(w.name)}</option>`
+    );
+    if (preferredCwd && !state.workspaces.some((w) => w.path === preferredCwd)) {
+      options.unshift(`<option value="${escapeHtml(preferredCwd)}">${escapeHtml(preferredCwd)}</option>`);
+    }
+    els.selectCwd.innerHTML = options.join('');
+    if (preferredCwd) els.selectCwd.value = preferredCwd;
+    els.terminalCwdLabel.textContent = els.selectCwd.value || '';
+    updateMobileMetaPill();
+  }
+
+  async function loadSystemInfo(preferredCwd) {
+    try {
+      const info = await apiFetch('/api/system/info');
+      state.systemInfo = info;
+      els.hostBadge.textContent = `${info.user}@${info.hostname}`;
+      populateCwdSelect(info.workspaces, preferredCwd || info.defaultCwd);
+      renderWelcomeStats(info);
+    } catch {
+      // non-fatal
+    }
+  }
+
+  function renderWelcomeStats(info) {
+    if (!info) return;
+    const onlinePm2 = (info.pm2 || []).filter((p) => p.status === 'online').length;
+    els.welcomeStats.innerHTML = `
+      <div class="stat-card">
+        <div class="stat-label">Máy chủ</div>
+        <div class="stat-value">${escapeHtml(info.hostname)}</div>
+        <div class="stat-sub">Uptime ${formatUptime(info.uptimeSeconds)} • ${info.cpuCount} CPU</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">RAM sử dụng</div>
+        <div class="stat-value">${info.memory.usedPercent}%</div>
+        <div class="stat-sub">${info.memory.usedMB} / ${info.memory.totalMB} MB</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Ổ đĩa (/)</div>
+        <div class="stat-value">${escapeHtml(info.disk?.usePercent || 'N/A')}</div>
+        <div class="stat-sub">Trống ${escapeHtml(info.disk?.avail || '?')} / ${escapeHtml(info.disk?.size || '?')}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">PM2 Services</div>
+        <div class="stat-value">${onlinePm2} / ${(info.pm2 || []).length}</div>
+        <div class="stat-sub">Load: ${(info.loadAvg || []).join(' ')}</div>
+      </div>
+    `;
+  }
+
+  async function loadPreferences() {
+    try {
+      const data = await apiFetch('/api/preferences');
+      state.quickPrompts = data.quickPrompts || [];
+      renderQuickPrompts();
+    } catch {
+      // ignore
+    }
+  }
+
+  function renderQuickPrompts() {
+    els.quickPromptsGrid.innerHTML = '';
+    for (const qp of state.quickPrompts) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'quick-prompt-card';
+      btn.innerHTML = `
+        <div class="qp-title">${escapeHtml(qp.label)}</div>
+        <div class="qp-desc">${escapeHtml(qp.prompt)}</div>
+      `;
+      btn.addEventListener('click', () => {
+        els.promptInput.value = qp.prompt;
+        autoResizeTextarea();
+        els.promptInput.focus();
+      });
+      els.quickPromptsGrid.appendChild(btn);
+    }
+  }
+
+  async function loadConversations() {
+    const q = els.searchInput.value.trim();
+    try {
+      const data = await apiFetch(`/api/conversations?limit=150&q=${encodeURIComponent(q)}`);
+      state.conversations = data.conversations || [];
+      state.activeRuns = data.activeRuns || [];
+      renderActiveRunsBanner();
+      renderConversationList();
+    } catch (err) {
+      els.convList.innerHTML = `<div class="conv-empty">Lỗi tải lịch sử: ${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  async function pollActiveRuns() {
+    if (!state.token) return;
+    try {
+      const prevCount = state.activeRuns.length;
+      const prevIds = state.activeRuns.map((r) => r.runId).join(',');
+      const data = await apiFetch('/api/chat/active');
+      state.activeRuns = data.activeRuns || [];
+      renderActiveRunsBanner();
+      const nextIds = state.activeRuns.map((r) => r.runId).join(',');
+      // Refresh sidebar list whenever background runs start or finish
+      if (prevIds !== nextIds || (prevCount > 0 && state.activeRuns.length === 0)) {
+        await loadConversations();
+      }
+    } catch {
+      // ignore transient network glitches
+    }
+  }
+
+  function renderActiveRunsBanner() {
+    const hasActive = Boolean(state.activeRuns && state.activeRuns.length);
+    els.mobileBgBadge?.classList.toggle('hidden', !hasActive);
+    if (!hasActive) {
+      els.activeRunsBanner.classList.add('hidden');
+      els.activeRunsBanner.innerHTML = '';
+      return;
+    }
+    els.activeRunsBanner.classList.remove('hidden');
+    els.activeRunsBanner.innerHTML = `
+      <div class="active-runs-title">
+        <span class="conv-running-dot"></span>
+        <span>Đang chạy ẩn (${state.activeRuns.length})</span>
+      </div>
+    `;
+    for (const run of state.activeRuns) {
+      const pill = document.createElement('div');
+      pill.className = 'active-run-pill';
+      pill.innerHTML = `
+        <div class="active-run-info">
+          <div class="active-run-prompt">${escapeHtml(run.promptPreview || 'Đang xử lý...')}</div>
+          <div class="active-run-status">${escapeHtml(run.lastStatusText || 'Đang chạy...')}</div>
+        </div>
+        <button type="button" class="icon-btn icon-btn-xs icon-btn-danger btn-stop-bg" title="Dừng tác vụ này">■</button>
+      `;
+      pill.addEventListener('click', (e) => {
+        if (e.target.closest('.btn-stop-bg')) return;
+        closeMobileSidebar();
+        if (run.conversationId) {
+          openConversation(run.conversationId);
+        } else {
+          attachToStandaloneRun(run);
+        }
+      });
+      pill.querySelector('.btn-stop-bg').addEventListener('click', async (e) => {
+        e.stopPropagation();
+        try {
+          await apiFetch('/api/chat/stop', {
+            method: 'POST',
+            body: { runId: run.runId, conversationId: run.conversationId },
+          });
+          showToast('Đã gửi lệnh dừng tác vụ chạy ẩn', 'info');
+          setTimeout(pollActiveRuns, 400);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+      els.activeRunsBanner.appendChild(pill);
+    }
+  }
+
+  function renderConversationList() {
+    if (!state.conversations.length) {
+      els.convList.innerHTML = '<div class="conv-empty">Chưa có cuộc trò chuyện nào.</div>';
+      return;
+    }
+
+    els.convList.innerHTML = '';
+    for (const c of state.conversations) {
+      const item = document.createElement('div');
+      item.className = `conv-item${c.id === state.currentConvId ? ' active' : ''}`;
+      const shortCwd = (c.cwd || '').split('/').filter(Boolean).pop() || '/';
+      item.innerHTML = `
+        <div class="conv-item-top">
+          ${c.isRunning ? '<span class="conv-running-dot" title="Đang chạy"></span>' : ''}
+          <span class="conv-item-title">${c.pinned ? '📌 ' : ''}${escapeHtml(c.title)}</span>
+          <span class="conv-item-actions">
+            <button class="icon-btn icon-btn-xs btn-pin" title="${c.pinned ? 'Bỏ ghim' : 'Ghim'}">📌</button>
+            <button class="icon-btn icon-btn-xs btn-del icon-btn-danger" title="Xóa">🗑</button>
+          </span>
+        </div>
+        <div class="conv-item-meta">
+          <span class="conv-item-cwd" title="${escapeHtml(c.cwd)}">/${escapeHtml(shortCwd)}</span>
+          <span>${timeAgo(c.lastModified)}</span>
+        </div>
+      `;
+
+      item.addEventListener('click', (e) => {
+        if (e.target.closest('.btn-pin') || e.target.closest('.btn-del')) return;
+        openConversation(c.id);
+        closeMobileSidebar();
+      });
+
+      item.querySelector('.btn-pin').addEventListener('click', async (e) => {
+        e.stopPropagation();
+        try {
+          await apiFetch(`/api/conversations/${encodeURIComponent(c.id)}`, {
+            method: 'PATCH',
+            body: { pinned: !c.pinned },
+          });
+          await loadConversations();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+
+      item.querySelector('.btn-del').addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (!confirm(`Xóa vĩnh viễn cuộc trò chuyện "${c.title}"?`)) return;
+        try {
+          await apiFetch(`/api/conversations/${encodeURIComponent(c.id)}`, { method: 'DELETE' });
+          if (state.currentConvId === c.id) {
+            startNewChat();
+          }
+          await loadConversations();
+          showToast('Đã xóa cuộc trò chuyện', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+
+      els.convList.appendChild(item);
+    }
+  }
+
+  function detachCurrentStream(silent = false) {
+    if (!state.isStreaming) return;
+    state.detachedByNav = true;
+    state.streamAbortController?.abort();
+    setStreamingUi(false);
+    if (!silent) {
+      showToast('Tác vụ vẫn tiếp tục chạy ẩn trên máy chủ — mở lại chat để xem tiếp.', 'info');
+    }
+  }
+
+  function startNewChat({ updateUrl = 'push' } = {}) {
+    if (state.isStreaming) {
+      detachCurrentStream(false);
+    }
+    state.currentConvId = null;
+    state.currentConv = null;
+    localStorage.removeItem(STORAGE_LAST_CONV_KEY);
+    if (updateUrl) {
+      syncUrlToConversation(null, { replace: updateUrl === 'replace' });
+    }
+    els.currentTitle.textContent = 'Cuộc trò chuyện mới';
+    els.btnRenameCurrent.classList.add('hidden');
+    els.currentIdBadge.classList.add('hidden');
+    els.artifactsBar.classList.add('hidden');
+    els.messagesList.innerHTML = '';
+    els.messagesList.classList.add('hidden');
+    els.welcomeScreen.classList.remove('hidden');
+    renderConversationList();
+    els.promptInput.focus();
+  }
+
+  async function openConversation(id, { updateUrl = 'push' } = {}) {
+    // Allow switching freely while another conversation keeps running in background!
+    if (state.isStreaming && state.currentConvId === id) {
+      return;
+    }
+    if (state.isStreaming) {
+      detachCurrentStream(false);
+    }
+
+    try {
+      const data = await apiFetch(`/api/conversations/${encodeURIComponent(id)}`);
+      state.currentConvId = data.id;
+      state.currentConv = data;
+      localStorage.setItem(STORAGE_LAST_CONV_KEY, data.id);
+      if (updateUrl) {
+        syncUrlToConversation(data.id, { replace: updateUrl === 'replace' });
+      }
+
+      els.currentTitle.textContent = data.title || `Session ${data.id.slice(0, 8)}`;
+      els.btnRenameCurrent.classList.remove('hidden');
+      els.currentIdBadge.textContent = data.id.slice(0, 8);
+      els.currentIdBadge.dataset.fullId = data.id;
+      els.currentIdBadge.classList.remove('hidden');
+
+      if (data.cwd) {
+        if (!Array.from(els.selectCwd.options).some((o) => o.value === data.cwd)) {
+          const opt = document.createElement('option');
+          opt.value = data.cwd;
+          opt.textContent = data.cwd;
+          els.selectCwd.prepend(opt);
+        }
+        els.selectCwd.value = data.cwd;
+        els.terminalCwdLabel.textContent = data.cwd;
+      }
+
+      if (data.model && Array.from(els.selectModel.options).some((o) => o.value === data.model)) {
+        els.selectModel.value = data.model;
+      }
+      updateMobileMetaPill();
+
+      renderArtifactsBar(data.id, data.artifacts || []);
+      renderMessages(data.messages || []);
+      renderConversationList();
+      scrollToBottom(true);
+
+      // If this conversation is actively running in background, live-attach & replay progress!
+      if (data.activeRun) {
+        await attachToRun(data.activeRun);
+      }
+    } catch (err) {
+      showToast('Không thể mở cuộc trò chuyện: ' + err.message, 'error');
+    }
+  }
+
+  async function attachToStandaloneRun(run) {
+    if (state.isStreaming) detachCurrentStream(true);
+    state.currentConvId = run.conversationId || null;
+    els.currentTitle.textContent = (run.promptPreview || 'Tác vụ đang chạy ẩn').slice(0, 60);
+    els.messagesList.innerHTML = '';
+    els.welcomeScreen.classList.add('hidden');
+    els.messagesList.classList.remove('hidden');
+    await attachToRun({
+      runId: run.runId,
+      conversationId: run.conversationId,
+      prompt: run.promptPreview || 'Đang chạy...',
+      model: run.model,
+      startedAt: run.startedAt,
+      lastStatusText: run.lastStatusText,
+    });
+  }
+
+  function renderArtifactsBar(convId, artifacts) {
+    if (!artifacts.length) {
+      els.artifactsBar.classList.add('hidden');
+      return;
+    }
+    els.artifactsBar.classList.remove('hidden');
+    els.artifactsBar.innerHTML = '<span class="muted">Artifacts:</span>';
+    for (const a of artifacts) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip';
+      btn.textContent = `📄 ${a.name}`;
+      btn.addEventListener('click', () => openArtifactModal(convId, a.name));
+      els.artifactsBar.appendChild(btn);
+    }
+  }
+
+  async function openArtifactModal(convId, name) {
+    els.artifactModalTitle.textContent = name;
+    els.artifactModalBody.innerHTML = '<div class="muted">Đang tải...</div>';
+    els.modalArtifact.classList.remove('hidden');
+    try {
+      const data = await apiFetch(`/api/conversations/${encodeURIComponent(convId)}/artifacts/${encodeURIComponent(name)}`);
+      els.artifactModalBody.innerHTML = '';
+      els.artifactModalBody.appendChild(renderMarkdown(data.content));
+    } catch (err) {
+      els.artifactModalBody.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  // ============================================================
+  // Message Rendering
+  // ============================================================
+
+  function renderMessages(messages) {
+    els.welcomeScreen.classList.add('hidden');
+    els.messagesList.classList.remove('hidden');
+    els.messagesList.innerHTML = '';
+
+    for (const msg of messages) {
+      if (msg.role === 'user') {
+        els.messagesList.appendChild(createUserMessageEl(msg.text));
+      } else if (msg.role === 'system') {
+        const sys = document.createElement('div');
+        sys.className = 'msg-system';
+        sys.textContent = msg.text;
+        els.messagesList.appendChild(sys);
+      } else if (msg.role === 'assistant') {
+        els.messagesList.appendChild(createAssistantMessageEl(msg));
+      }
+    }
+  }
+
+  function createUserMessageEl(text) {
+    const wrap = document.createElement('div');
+    wrap.className = 'msg msg-user';
+    const bubble = document.createElement('div');
+    bubble.className = 'msg-user-bubble';
+    bubble.textContent = text;
+    wrap.appendChild(bubble);
+    return wrap;
+  }
+
+  function summarizeToolArgs(name, args) {
+    if (!args || typeof args !== 'object') return '';
+    if (args.CommandLine) return String(args.CommandLine);
+    if (args.Path) return String(args.Path);
+    if (args.query) return String(args.query);
+    if (args.Prompt) return String(args.Prompt).slice(0, 80);
+    const vals = Object.values(args).filter((v) => typeof v === 'string');
+    return vals.length ? vals[0].slice(0, 90) : '';
+  }
+
+  function createToolBlockEl(tool) {
+    const details = document.createElement('details');
+    details.className = `tool-block${tool.status === 'active' ? ' tool-active' : ''}`;
+    const summary = document.createElement('summary');
+    const icon = tool.status === 'active'
+      ? '<span class="spinner"></span>'
+      : '<span style="color: var(--green);">✓</span>';
+    const argPreview = summarizeToolArgs(tool.name, tool.args);
+    const durText = tool.durationSeconds ? `${tool.durationSeconds.toFixed(1)}s` : '';
+
+    summary.innerHTML = `
+      ${icon}
+      <span class="tool-name">${escapeHtml(tool.name || 'tool')}</span>
+      <span class="tool-summary-arg">${escapeHtml(argPreview)}</span>
+      <span class="tool-dur">${escapeHtml(durText)}</span>
+    `;
+    details.appendChild(summary);
+
+    const body = document.createElement('div');
+    body.className = 'tool-body';
+    if (tool.args && Object.keys(tool.args).length > 0) {
+      const lbl = document.createElement('div');
+      lbl.className = 'tool-label';
+      lbl.textContent = 'Tham số';
+      const pre = document.createElement('pre');
+      pre.className = 'tool-pre';
+      pre.textContent = typeof tool.args === 'string' ? tool.args : JSON.stringify(tool.args, null, 2);
+      body.appendChild(lbl);
+      body.appendChild(pre);
+    }
+    if (tool.output) {
+      const lbl = document.createElement('div');
+      lbl.className = 'tool-label';
+      lbl.textContent = 'Kết quả';
+      const pre = document.createElement('pre');
+      pre.className = 'tool-pre';
+      pre.textContent = tool.output;
+      body.appendChild(lbl);
+      body.appendChild(pre);
+    }
+    details.appendChild(body);
+    return details;
+  }
+
+  function createThinkingBlockEl(text, open = false) {
+    const details = document.createElement('details');
+    details.className = 'thinking-block';
+    if (open) details.open = true;
+    details.innerHTML = `
+      <summary>💭 Quá trình suy luận (${text.length} ký tự)</summary>
+      <div class="thinking-content"></div>
+    `;
+    details.querySelector('.thinking-content').textContent = text;
+    return details;
+  }
+
+  function createAssistantMessageEl(msg) {
+    const wrap = document.createElement('div');
+    wrap.className = 'msg msg-assistant';
+
+    const header = document.createElement('div');
+    header.className = 'msg-header';
+    header.innerHTML = `
+      <span class="msg-model-badge">✦ ${escapeHtml(msg.model || 'AGY')}</span>
+      <span>${msg.createdAt ? timeAgo(msg.createdAt) : ''}</span>
+    `;
+    wrap.appendChild(header);
+
+    const blocksWrap = document.createElement('div');
+    blocksWrap.className = 'msg-blocks';
+    blocksWrap.style.display = 'flex';
+    blocksWrap.style.flexDirection = 'column';
+    blocksWrap.style.gap = '10px';
+
+    for (const block of msg.blocks || []) {
+      if (block.type === 'thinking') {
+        blocksWrap.appendChild(createThinkingBlockEl(block.text));
+      } else if (block.type === 'tool') {
+        blocksWrap.appendChild(createToolBlockEl(block));
+      } else if (block.type === 'text') {
+        const md = document.createElement('div');
+        md.className = 'markdown-body';
+        md.appendChild(renderMarkdown(block.text));
+        blocksWrap.appendChild(md);
+      }
+    }
+    wrap.appendChild(blocksWrap);
+
+    if (msg.usage && (msg.usage.input_tokens || msg.usage.output_tokens)) {
+      const usage = document.createElement('div');
+      usage.className = 'msg-usage';
+      usage.innerHTML = `
+        <span>In: ${(msg.usage.input_tokens || 0).toLocaleString()}</span>
+        <span>Out: ${(msg.usage.output_tokens || 0).toLocaleString()}</span>
+        ${msg.usage.cache_read_tokens ? `<span>Cache: ${msg.usage.cache_read_tokens.toLocaleString()}</span>` : ''}
+        ${msg.durationSeconds ? `<span>Time: ${msg.durationSeconds.toFixed(1)}s</span>` : ''}
+      `;
+      wrap.appendChild(usage);
+    }
+
+    return wrap;
+  }
+
+  // ============================================================
+  // Streaming Chat & Inline /sh Command
+  // ============================================================
+
+  function setStreamingUi(active, statusText = '', startedAtIso = null) {
+    state.isStreaming = active;
+    els.btnSend.disabled = active;
+    els.btnStop.classList.toggle('hidden', !active);
+    els.streamStatusBar.classList.toggle('hidden', !active);
+
+    if (active) {
+      els.streamStatusText.textContent = statusText || 'Đang chạy agy...';
+      state.streamStartTime = startedAtIso ? new Date(startedAtIso).getTime() : Date.now();
+      const updateTimer = () => {
+        const s = Math.max(0, Math.floor((Date.now() - state.streamStartTime) / 1000));
+        els.streamTimer.textContent = `${s}s`;
+      };
+      updateTimer();
+      clearInterval(state.streamTimerInterval);
+      state.streamTimerInterval = setInterval(updateTimer, 500);
+    } else {
+      clearInterval(state.streamTimerInterval);
+      state.activeRunId = null;
+      state.streamAbortController = null;
+    }
+  }
+
+  async function runInlineShell(command) {
+    els.welcomeScreen.classList.add('hidden');
+    els.messagesList.classList.remove('hidden');
+    els.messagesList.appendChild(createUserMessageEl(`/sh ${command}`));
+
+    const card = document.createElement('div');
+    card.className = 'shell-card';
+    const cwd = els.selectCwd.value;
+    card.innerHTML = `
+      <div class="shell-card-header">
+        <span>$ ${escapeHtml(command)}</span>
+        <span class="muted">Đang chạy...</span>
+      </div>
+      <pre class="shell-card-body">...</pre>
+    `;
+    els.messagesList.appendChild(card);
+    scrollToBottom(true);
+
+    try {
+      const res = await apiFetch('/api/system/exec', {
+        method: 'POST',
+        body: { command, cwd },
+      });
+      const hdrRight = card.querySelector('.shell-card-header span:last-child');
+      hdrRight.textContent = `exit ${res.exitCode} • ${res.durationMs}ms`;
+      hdrRight.style.color = res.exitCode === 0 ? 'var(--green)' : 'var(--red)';
+      const body = card.querySelector('.shell-card-body');
+      const combined = [res.stdout, res.stderr].filter(Boolean).join('\n').trim() || '(no output)';
+      body.textContent = combined;
+      if (res.exitCode !== 0) body.classList.add('shell-error');
+    } catch (err) {
+      card.querySelector('.shell-card-body').textContent = `Error: ${err.message}`;
+    }
+    scrollToBottom(true);
+  }
+
+  async function consumeChatSse(endpoint, requestBody, { prompt, model, startedAt = null, statusText = '' }) {
+    els.welcomeScreen.classList.add('hidden');
+    els.messagesList.classList.remove('hidden');
+    els.messagesList.appendChild(createUserMessageEl(prompt));
+
+    // Create live streaming assistant container
+    const assistantWrap = document.createElement('div');
+    assistantWrap.className = 'msg msg-assistant';
+    const selectedModel = model || els.selectModel.value;
+    const header = document.createElement('div');
+    header.className = 'msg-header';
+    header.innerHTML = `
+      <span class="msg-model-badge">✦ ${escapeHtml(selectedModel)}</span>
+      <span class="live-badge" style="color: var(--accent);">● Đang trả lời...</span>
+    `;
+    const blocksWrap = document.createElement('div');
+    blocksWrap.style.display = 'flex';
+    blocksWrap.style.flexDirection = 'column';
+    blocksWrap.style.gap = '10px';
+    assistantWrap.appendChild(header);
+    assistantWrap.appendChild(blocksWrap);
+    els.messagesList.appendChild(assistantWrap);
+    scrollToBottom(true);
+
+    const stepNodes = new Map();
+    let finalUsage = null;
+    let finalDuration = null;
+    let newConversationId = state.currentConvId;
+
+    const getOrCreateTextStep = (stepIndex) => {
+      let entry = stepNodes.get(`text-${stepIndex}`);
+      if (!entry) {
+        const el = document.createElement('div');
+        el.className = 'markdown-body';
+        blocksWrap.appendChild(el);
+        entry = { text: '', el };
+        stepNodes.set(`text-${stepIndex}`, entry);
+      }
+      return entry;
+    };
+
+    const getOrCreateThinkingStep = (stepIndex) => {
+      let entry = stepNodes.get(`think-${stepIndex}`);
+      if (!entry) {
+        const el = createThinkingBlockEl('', false);
+        blocksWrap.appendChild(el);
+        entry = { text: '', el };
+        stepNodes.set(`think-${stepIndex}`, entry);
+      }
+      return entry;
+    };
+
+    const updateToolStep = (stepIndex, su) => {
+      const key = `tool-${stepIndex}`;
+      const info = su.tool_info || {};
+      const toolObj = {
+        name: su.tool_name || info.name || 'tool',
+        args: info.parameters || {},
+        output: info.output || '',
+        status: su.state === 'DONE' ? 'done' : 'active',
+        durationSeconds: su.duration_seconds || null,
+      };
+      const newEl = createToolBlockEl(toolObj);
+      const prev = stepNodes.get(key);
+      if (prev) {
+        if (prev.el.open) newEl.open = true;
+        prev.el.replaceWith(newEl);
+      } else {
+        blocksWrap.appendChild(newEl);
+      }
+      stepNodes.set(key, { el: newEl });
+    };
+
+    const controller = new AbortController();
+    state.detachedByNav = false;
+    state.streamAbortController = controller;
+    setStreamingUi(true, statusText || 'Đang khởi chạy agy trên máy chủ...', startedAt);
+
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${state.token}`,
+        },
+        body: JSON.stringify(requestBody),
+        signal: controller.signal,
+      });
+
+      if (response.status === 401) {
+        handleForceLogout('Phiên đăng nhập đã hết hạn.');
+        return;
+      }
+      if (!response.ok || !response.body) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.error || `HTTP ${response.status}`);
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+
+      const handleSseBlock = (block) => {
+        let eventName = 'message';
+        const dataLines = [];
+        for (const line of block.split('\n')) {
+          if (line.startsWith(':')) continue;
+          if (line.startsWith('event:')) eventName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+        }
+        if (!dataLines.length) return;
+        let payload;
+        try {
+          payload = JSON.parse(dataLines.join('\n'));
+        } catch {
+          return;
+        }
+
+        if (eventName === 'run_started') {
+          state.activeRunId = payload.runId;
+          if (payload.startedAt) {
+            state.streamStartTime = new Date(payload.startedAt).getTime();
+          }
+          pollActiveRuns();
+        } else if (eventName === 'init') {
+          if (payload.conversation_id) {
+            newConversationId = payload.conversation_id;
+            state.currentConvId = newConversationId;
+            localStorage.setItem(STORAGE_LAST_CONV_KEY, newConversationId);
+            syncUrlToConversation(newConversationId, { replace: true });
+            els.currentIdBadge.textContent = newConversationId.slice(0, 8);
+            els.currentIdBadge.dataset.fullId = newConversationId;
+            els.currentIdBadge.classList.remove('hidden');
+            els.btnRenameCurrent.classList.remove('hidden');
+            if (els.currentTitle.textContent === 'Cuộc trò chuyện mới') {
+              els.currentTitle.textContent = prompt.slice(0, 60);
+            }
+            loadConversations();
+          }
+          if (payload.init?.model) {
+            header.querySelector('.msg-model-badge').textContent = `✦ ${payload.init.model}`;
+          }
+          els.streamStatusText.textContent = 'AGY đã sẵn sàng, đang xử lý...';
+        } else if (eventName === 'step_update' && payload.step_update) {
+          const su = payload.step_update;
+          const idx = su.step_index ?? 0;
+
+          if (su.step_type === 'tool') {
+            updateToolStep(idx, su);
+            els.streamStatusText.textContent =
+              su.state === 'DONE'
+                ? `Hoàn tất ${su.tool_name || 'tool'}, đang phân tích...`
+                : `Đang thực thi ${su.tool_name || 'tool'}...`;
+            scrollToBottom();
+          } else if (su.step_type === 'agent_response') {
+            if (su.thinking_delta) {
+              const tEntry = getOrCreateThinkingStep(idx);
+              tEntry.text += su.thinking_delta;
+              tEntry.el.querySelector('summary').textContent = `💭 Đang suy luận (${tEntry.text.length} ký tự)`;
+              tEntry.el.querySelector('.thinking-content').textContent = tEntry.text;
+              els.streamStatusText.textContent = 'Đang suy luận...';
+            }
+            if (su.text_delta) {
+              const entry = getOrCreateTextStep(idx);
+              entry.text += su.text_delta;
+              entry.el.innerHTML = '';
+              entry.el.appendChild(renderMarkdown(entry.text));
+              els.streamStatusText.textContent = 'Đang trả lời...';
+            }
+            scrollToBottom();
+          }
+        } else if (eventName === 'result' && payload.result) {
+          const r = payload.result;
+          finalUsage = r.usage || null;
+          finalDuration = r.duration_seconds || null;
+          if (r.conversation_id) {
+            newConversationId = r.conversation_id;
+            state.currentConvId = newConversationId;
+            localStorage.setItem(STORAGE_LAST_CONV_KEY, newConversationId);
+            syncUrlToConversation(newConversationId, { replace: true });
+          }
+          if (r.status === 'ERROR' && r.error) {
+            const errBox = document.createElement('div');
+            errBox.className = 'alert alert-error';
+            errBox.textContent = r.error;
+            blocksWrap.appendChild(errBox);
+          }
+          if (r.response && !Array.from(stepNodes.keys()).some((k) => k.startsWith('text-'))) {
+            const md = document.createElement('div');
+            md.className = 'markdown-body';
+            md.appendChild(renderMarkdown(r.response));
+            blocksWrap.appendChild(md);
+          }
+        } else if (eventName === 'error') {
+          const errBox = document.createElement('div');
+          errBox.className = 'alert alert-error';
+          errBox.textContent = payload.error || 'Đã xảy ra lỗi khi chạy agy.';
+          blocksWrap.appendChild(errBox);
+        } else if (eventName === 'done') {
+          if (payload.aborted) {
+            const note = document.createElement('div');
+            note.className = 'muted';
+            note.style.fontSize = '12px';
+            note.textContent = '⏹ Đã dừng theo yêu cầu người dùng.';
+            blocksWrap.appendChild(note);
+          } else if (payload.exitCode && payload.exitCode !== 0 && payload.stderr) {
+            const errBox = document.createElement('div');
+            errBox.className = 'alert alert-error';
+            errBox.textContent = payload.stderr;
+            blocksWrap.appendChild(errBox);
+          }
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let sep;
+        while ((sep = buffer.indexOf('\n\n')) !== -1) {
+          const block = buffer.slice(0, sep);
+          buffer = buffer.slice(sep + 2);
+          if (block.trim()) handleSseBlock(block);
+        }
+      }
+
+      const liveBadge = header.querySelector('.live-badge');
+      if (liveBadge) {
+        liveBadge.textContent = 'vừa xong';
+        liveBadge.style.color = 'var(--text-muted)';
+      }
+
+      if (finalUsage || finalDuration) {
+        const usageEl = document.createElement('div');
+        usageEl.className = 'msg-usage';
+        usageEl.innerHTML = `
+          ${finalUsage?.input_tokens ? `<span>In: ${finalUsage.input_tokens.toLocaleString()}</span>` : ''}
+          ${finalUsage?.output_tokens ? `<span>Out: ${finalUsage.output_tokens.toLocaleString()}</span>` : ''}
+          ${finalUsage?.cache_read_tokens ? `<span>Cache: ${finalUsage.cache_read_tokens.toLocaleString()}</span>` : ''}
+          ${finalDuration ? `<span>Time: ${finalDuration.toFixed(1)}s</span>` : ''}
+        `;
+        assistantWrap.appendChild(usageEl);
+      }
+    } catch (err) {
+      // If detached because user switched conversations, leave cleanly (server keeps running!)
+      if (err.name === 'AbortError' && state.detachedByNav) {
+        return;
+      }
+      if (err.name !== 'AbortError') {
+        const errBox = document.createElement('div');
+        errBox.className = 'alert alert-error';
+        errBox.textContent = `Lỗi kết nối: ${err.message}`;
+        blocksWrap.appendChild(errBox);
+      }
+      const liveBadge = header.querySelector('.live-badge');
+      if (liveBadge) {
+        liveBadge.textContent = err.name === 'AbortError' ? 'đã dừng' : 'lỗi';
+        liveBadge.style.color = 'var(--red)';
+      }
+    } finally {
+      if (!state.detachedByNav) {
+        setStreamingUi(false);
+        scrollToBottom();
+      }
+      setTimeout(() => {
+        loadConversations();
+        pollActiveRuns();
+      }, 450);
+    }
+  }
+
+  async function attachToRun(run) {
+    state.activeRunId = run.runId;
+    await consumeChatSse(
+      '/api/chat/attach',
+      { runId: run.runId, conversationId: run.conversationId },
+      {
+        prompt: run.prompt || 'Đang tiếp tục phiên chạy ẩn...',
+        model: run.model,
+        startedAt: run.startedAt,
+        statusText: run.lastStatusText || 'Đã nối lại phiên chạy ẩn...',
+      }
+    );
+  }
+
+  async function sendPrompt() {
+    const prompt = els.promptInput.value.trim();
+    if (!prompt || state.isStreaming) return;
+
+    // Built-in /sh instant shell shortcut
+    if (prompt.startsWith('/sh ')) {
+      const cmd = prompt.slice(4).trim();
+      if (cmd) {
+        els.promptInput.value = '';
+        autoResizeTextarea();
+        await runInlineShell(cmd);
+        return;
+      }
+    }
+
+    saveLocalPrefs();
+    els.promptInput.value = '';
+    autoResizeTextarea();
+
+    await consumeChatSse(
+      '/api/chat/stream',
+      {
+        prompt,
+        conversationId: state.currentConvId || '',
+        model: els.selectModel.value,
+        mode: els.selectMode.value,
+        effort: els.selectEffort.value,
+        cwd: els.selectCwd.value,
+      },
+      {
+        prompt,
+        model: els.selectModel.value,
+      }
+    );
+  }
+
+  els.composerForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    sendPrompt();
+  });
+
+  els.promptInput.addEventListener('input', autoResizeTextarea);
+  els.promptInput.addEventListener('keydown', (e) => {
+    const isTouchMobile = window.matchMedia('(pointer: coarse)').matches || window.innerWidth <= 900;
+    if (e.key === 'Enter' && !e.shiftKey && !isTouchMobile) {
+      e.preventDefault();
+      sendPrompt();
+    }
+  });
+
+  els.btnStop.addEventListener('click', async () => {
+    try {
+      await apiFetch('/api/chat/stop', {
+        method: 'POST',
+        body: { runId: state.activeRunId, conversationId: state.currentConvId },
+      });
+    } catch {
+      // ignore
+    }
+    state.streamAbortController?.abort();
+  });
+
+  // ============================================================
+  // Quick Terminal Drawer
+  // ============================================================
+
+  function appendTermEntry(cmd, res) {
+    const div = document.createElement('div');
+    div.className = 'term-entry';
+    div.innerHTML = `<div class="term-cmd-line">$ ${escapeHtml(cmd)}</div>`;
+    if (res.stdout) {
+      const out = document.createElement('div');
+      out.className = 'term-stdout';
+      out.textContent = res.stdout;
+      div.appendChild(out);
+    }
+    if (res.stderr) {
+      const err = document.createElement('div');
+      err.className = 'term-stderr';
+      err.textContent = res.stderr;
+      div.appendChild(err);
+    }
+    const meta = document.createElement('div');
+    meta.className = 'term-meta';
+    meta.textContent = `[exit ${res.exitCode} • ${res.durationMs}ms • ${res.cwd}]`;
+    div.appendChild(meta);
+    els.terminalOutput.appendChild(div);
+    els.terminalOutput.scrollTop = els.terminalOutput.scrollHeight;
+  }
+
+  async function execTerminalCmd(cmd) {
+    const command = String(cmd || '').trim();
+    if (!command) return;
+    state.termHistory.unshift(command);
+    if (state.termHistory.length > 50) state.termHistory.pop();
+    state.termHistoryIdx = -1;
+
+    els.terminalRunBtn.disabled = true;
+    try {
+      const res = await apiFetch('/api/system/exec', {
+        method: 'POST',
+        body: { command, cwd: els.selectCwd.value },
+      });
+      appendTermEntry(command, res);
+    } catch (err) {
+      appendTermEntry(command, { exitCode: 1, stdout: '', stderr: err.message, durationMs: 0, cwd: els.selectCwd.value });
+    } finally {
+      els.terminalRunBtn.disabled = false;
+      els.terminalInput.focus();
+    }
+  }
+
+  els.btnToggleTerminal.addEventListener('click', () => {
+    els.terminalDrawer.classList.toggle('hidden');
+    if (!els.terminalDrawer.classList.contains('hidden')) {
+      els.terminalCwdLabel.textContent = els.selectCwd.value;
+      els.terminalInput.focus();
+    }
+  });
+  els.btnCloseTerminal.addEventListener('click', () => els.terminalDrawer.classList.add('hidden'));
+  els.btnClearTerminal.addEventListener('click', () => (els.terminalOutput.innerHTML = ''));
+
+  els.terminalForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const cmd = els.terminalInput.value;
+    els.terminalInput.value = '';
+    execTerminalCmd(cmd);
+  });
+
+  els.terminalInput.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowUp' && state.termHistory.length) {
+      e.preventDefault();
+      state.termHistoryIdx = Math.min(state.termHistoryIdx + 1, state.termHistory.length - 1);
+      els.terminalInput.value = state.termHistory[state.termHistoryIdx];
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      state.termHistoryIdx = Math.max(state.termHistoryIdx - 1, -1);
+      els.terminalInput.value = state.termHistoryIdx === -1 ? '' : state.termHistory[state.termHistoryIdx];
+    }
+  });
+
+  document.querySelectorAll('.terminal-presets .chip[data-cmd]').forEach((chip) => {
+    chip.addEventListener('click', () => execTerminalCmd(chip.dataset.cmd));
+  });
+
+  // ============================================================
+  // System, Quota & Services Modal
+  // ============================================================
+
+  async function openSystemModal() {
+    els.modalSystem.classList.remove('hidden');
+    els.modalSystemBody.innerHTML = '<div class="muted">Đang tải trạng thái máy chủ, AGY quota và dịch vụ hotrogiaiphapso.info...</div>';
+
+    const [sysRes, usageRes, srvRes] = await Promise.allSettled([
+      apiFetch('/api/system/info'),
+      apiFetch('/api/agy/usage'),
+      apiFetch('/api/auth/services'),
+    ]);
+
+    const sys = sysRes.status === 'fulfilled' ? sysRes.value : null;
+    const usage = usageRes.status === 'fulfilled' ? usageRes.value : null;
+    const srv = srvRes.status === 'fulfilled' ? srvRes.value : null;
+
+    let html = '<div class="info-grid">';
+    if (sys) {
+      html += `
+        <div class="info-panel">
+          <h4>Máy chủ</h4>
+          <div class="kv-row"><span>Host</span><span>${escapeHtml(sys.user)}@${escapeHtml(sys.hostname)}</span></div>
+          <div class="kv-row"><span>Platform</span><span>${escapeHtml(sys.platform)}</span></div>
+          <div class="kv-row"><span>Uptime</span><span>${formatUptime(sys.uptimeSeconds)}</span></div>
+          <div class="kv-row"><span>Load Avg</span><span>${(sys.loadAvg || []).join(', ')}</span></div>
+          <div class="kv-row"><span>RAM</span><span>${sys.memory.usedMB}/${sys.memory.totalMB} MB (${sys.memory.usedPercent}%)</span></div>
+          <div class="kv-row"><span>Disk /</span><span>${escapeHtml(sys.disk?.used || '?')} / ${escapeHtml(sys.disk?.size || '?')} (${escapeHtml(sys.disk?.usePercent || '?')})</span></div>
+        </div>
+      `;
+    }
+
+    if (srv) {
+      const h = srv.health || {};
+      const sum = srv.summary || {};
+      const projCount = Array.isArray(srv.projects?.items) ? srv.projects.items.length : (Array.isArray(srv.projects) ? srv.projects.length : '—');
+      html += `
+        <div class="info-panel">
+          <h4>hotrogiaiphapso.info Services</h4>
+          <div class="kv-row"><span>Endpoint</span><span>${escapeHtml(srv.authApiBase)}</span></div>
+          <div class="kv-row"><span>API Status</span><span style="color: var(--green);">${escapeHtml(h.status || 'ok')}</span></div>
+          <div class="kv-row"><span>User</span><span>${escapeHtml(state.user?.username)} (${escapeHtml(state.user?.role)})</span></div>
+          <div class="kv-row"><span>Plan</span><span>${escapeHtml(state.user?.plan || 'business')}</span></div>
+          <div class="kv-row"><span>Documents</span><span>${sum.documents ?? sum.total_documents ?? '—'}</span></div>
+          <div class="kv-row"><span>Projects</span><span>${projCount}</span></div>
+        </div>
+      `;
+    }
+    html += '</div>';
+
+    if (usage && usage.items?.length) {
+      html += '<div class="info-panel" style="margin-bottom: 14px;"><h4>AGY Account Quota</h4>';
+      for (const item of usage.items) {
+        html += `
+          <div class="quota-bar-wrap">
+            <div class="quota-bar-top">
+              <span><strong>${escapeHtml(item.group)}</strong> — ${escapeHtml(item.window)}</span>
+              <span><strong>${item.remainingPercent}%</strong> <span class="muted">(${escapeHtml(item.resetAt)})</span></span>
+            </div>
+            <div class="quota-bar"><div class="quota-bar-fill" style="width: ${Math.min(100, Math.max(0, item.remainingPercent))}%;"></div></div>
+          </div>
+        `;
+      }
+      html += '</div>';
+    } else if (usage?.raw) {
+      html += `<div class="info-panel" style="margin-bottom: 14px;"><h4>AGY Quota</h4><pre class="tool-pre">${escapeHtml(usage.raw)}</pre></div>`;
+    }
+
+    if (sys?.pm2?.length) {
+      html += '<div class="info-panel"><h4>PM2 Processes</h4>';
+      for (const p of sys.pm2) {
+        const color = p.status === 'online' ? 'var(--green)' : 'var(--amber)';
+        html += `
+          <div class="kv-row">
+            <span><strong>${escapeHtml(p.name)}</strong> (#${p.id})</span>
+            <span><span style="color:${color};">${escapeHtml(p.status)}</span> • ${p.memoryMB}MB • ↺${p.restarts}</span>
+          </div>
+        `;
+      }
+      html += '</div>';
+    }
+
+    els.modalSystemBody.innerHTML = html;
+  }
+
+  // ============================================================
+  // File Browser Modal
+  // ============================================================
+
+  async function loadFileDir(dirPath) {
+    els.filePreviewWrap.classList.add('hidden');
+    els.fileList.innerHTML = '<div class="conv-empty">Đang đọc thư mục...</div>';
+    try {
+      const data = await apiFetch(`/api/system/files?path=${encodeURIComponent(dirPath)}`);
+      state.currentFileDir = data.path;
+      els.filePathInput.value = data.path;
+      els.fileList.innerHTML = '';
+
+      if (!data.entries.length) {
+        els.fileList.innerHTML = '<div class="conv-empty">(Thư mục trống)</div>';
+        return;
+      }
+
+      for (const entry of data.entries) {
+        const row = document.createElement('div');
+        row.className = 'file-row';
+        const sizeLabel = entry.isDir ? 'DIR' : `${(entry.size / 1024).toFixed(1)} KB`;
+        row.innerHTML = `
+          <span class="file-row-name">${entry.isDir ? '📁' : '📄'} ${escapeHtml(entry.name)}</span>
+          <span class="muted" style="font-size: 11.5px; font-family: var(--font-mono);">${sizeLabel}</span>
+        `;
+        row.addEventListener('click', () => {
+          if (entry.isDir) {
+            loadFileDir(entry.path);
+          } else {
+            previewFile(entry.path);
+          }
+        });
+        els.fileList.appendChild(row);
+      }
+    } catch (err) {
+      els.fileList.innerHTML = `<div class="conv-empty">Lỗi: ${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  async function previewFile(filePath) {
+    els.filePreviewTitle.textContent = filePath;
+    els.filePreviewContent.textContent = 'Đang đọc file...';
+    els.filePreviewWrap.classList.remove('hidden');
+    try {
+      const data = await apiFetch(`/api/system/file-preview?path=${encodeURIComponent(filePath)}`);
+      els.filePreviewContent.textContent = data.content + (data.truncated ? '\n\n... [file > 256KB, chỉ hiển thị phần đầu]' : '');
+    } catch (err) {
+      els.filePreviewContent.textContent = 'Lỗi: ' + err.message;
+    }
+  }
+
+  // ============================================================
+  // Misc Event Bindings
+  // ============================================================
+
+  function applyTheme(theme) {
+    const next = theme === 'dark' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem(STORAGE_THEME_KEY, next);
+    if (els.btnToggleTheme) {
+      els.btnToggleTheme.textContent = next === 'dark' ? '☀️' : '🌙';
+      els.btnToggleTheme.title = next === 'dark' ? 'Chuyển sang giao diện Sáng' : 'Chuyển sang giao diện Tối';
+    }
+    if (els.hljsTheme) {
+      els.hljsTheme.href =
+        next === 'dark'
+          ? 'https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css'
+          : 'https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github.min.css';
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', next === 'dark' ? '#121722' : '#ffffff');
+  }
+
+  function updateMobileMetaPill() {
+    if (!els.mobileMetaText) return;
+    const modelOpt = els.selectModel.options[els.selectModel.selectedIndex];
+    const modelName = (modelOpt ? modelOpt.textContent : els.selectModel.value || 'AGY')
+      .replace(/\s*\([^)]+\)/, '')
+      .trim();
+    const cwdVal = els.selectCwd.value || '';
+    const shortCwd = cwdVal.split('/').filter(Boolean).pop() || '/';
+    els.mobileMetaText.textContent = `${modelName} • /${shortCwd}`;
+  }
+
+  function openControlsSheet() {
+    els.topbarControls?.classList.add('sheet-open');
+    els.controlsBackdrop?.classList.remove('hidden');
+  }
+
+  function closeControlsSheet() {
+    els.topbarControls?.classList.remove('sheet-open');
+    els.controlsBackdrop?.classList.add('hidden');
+  }
+
+  function closeMobileSidebar() {
+    els.sidebar.classList.remove('open');
+    els.sidebarBackdrop.classList.add('hidden');
+  }
+
+  els.btnToggleSidebar.addEventListener('click', () => {
+    closeControlsSheet();
+    const open = els.sidebar.classList.toggle('open');
+    els.sidebarBackdrop.classList.toggle('hidden', !open);
+  });
+  els.sidebarBackdrop.addEventListener('click', closeMobileSidebar);
+
+  els.mobileMetaPill?.addEventListener('click', openControlsSheet);
+  els.btnMobileSettings?.addEventListener('click', openControlsSheet);
+  els.btnCloseControls?.addEventListener('click', closeControlsSheet);
+  els.controlsBackdrop?.addEventListener('click', closeControlsSheet);
+
+  els.btnMobileTerminal?.addEventListener('click', () => {
+    closeControlsSheet();
+    els.btnToggleTerminal.click();
+  });
+  els.btnMobileNewChat?.addEventListener('click', () => {
+    closeControlsSheet();
+    startNewChat();
+  });
+
+  els.btnToggleTheme?.addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme') || 'light';
+    applyTheme(cur === 'light' ? 'dark' : 'light');
+  });
+
+  els.btnNewChat.addEventListener('click', () => {
+    startNewChat();
+    closeMobileSidebar();
+  });
+
+  let searchTimer;
+  els.searchInput.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => loadConversations(), 220);
+  });
+  els.btnRefreshList.addEventListener('click', () => loadConversations());
+
+  els.selectCwd.addEventListener('change', () => {
+    els.terminalCwdLabel.textContent = els.selectCwd.value;
+    updateMobileMetaPill();
+    saveLocalPrefs();
+  });
+  els.selectModel.addEventListener('change', () => {
+    updateMobileMetaPill();
+    saveLocalPrefs();
+  });
+  els.selectMode.addEventListener('change', saveLocalPrefs);
+  els.selectEffort.addEventListener('change', saveLocalPrefs);
+
+  els.btnRenameCurrent.addEventListener('click', async () => {
+    if (!state.currentConvId) return;
+    const next = prompt('Nhập tiêu đề mới cho cuộc trò chuyện:', els.currentTitle.textContent);
+    if (!next || !next.trim()) return;
+    try {
+      await apiFetch(`/api/conversations/${encodeURIComponent(state.currentConvId)}`, {
+        method: 'PATCH',
+        body: { title: next.trim() },
+      });
+      els.currentTitle.textContent = next.trim();
+      await loadConversations();
+      showToast('Đã đổi tên & đồng bộ', 'success');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  els.currentIdBadge.addEventListener('click', () => {
+    const full = els.currentIdBadge.dataset.fullId;
+    if (full) {
+      navigator.clipboard?.writeText(full);
+      showToast(`Đã copy ID: ${full}`, 'success');
+    }
+  });
+
+  els.btnOpenSystem.addEventListener('click', () => {
+    closeMobileSidebar();
+    openSystemModal();
+  });
+
+  els.btnOpenFiles.addEventListener('click', () => {
+    closeMobileSidebar();
+    els.modalFiles.classList.remove('hidden');
+    loadFileDir(els.selectCwd.value || '/var/www/html/sites/sunbabe/public_html');
+  });
+
+  els.btnFileUp.addEventListener('click', () => {
+    const cur = state.currentFileDir || '/';
+    const parent = cur.replace(/\/+$/, '').split('/').slice(0, -1).join('/') || '/';
+    loadFileDir(parent);
+  });
+  els.btnFileGo.addEventListener('click', () => loadFileDir(els.filePathInput.value.trim()));
+  els.filePathInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') loadFileDir(els.filePathInput.value.trim());
+  });
+  els.btnFileSetCwd.addEventListener('click', () => {
+    if (!state.currentFileDir) return;
+    if (!Array.from(els.selectCwd.options).some((o) => o.value === state.currentFileDir)) {
+      const opt = document.createElement('option');
+      opt.value = state.currentFileDir;
+      opt.textContent = state.currentFileDir;
+      els.selectCwd.prepend(opt);
+    }
+    els.selectCwd.value = state.currentFileDir;
+    els.terminalCwdLabel.textContent = state.currentFileDir;
+    updateMobileMetaPill();
+    saveLocalPrefs();
+    els.modalFiles.classList.add('hidden');
+    showToast(`Đã chuyển CWD sang ${state.currentFileDir}`, 'success');
+  });
+  els.btnClosePreview.addEventListener('click', () => els.filePreviewWrap.classList.add('hidden'));
+
+  els.btnCloudSync.addEventListener('click', async () => {
+    try {
+      const res = await apiFetch('/api/sync/pull', { method: 'POST' });
+      await loadConversations();
+      showToast(`Đã đồng bộ ${res.synced || 0} bản ghi từ hotrogiaiphapso.info`, 'success');
+    } catch (err) {
+      showToast('Lỗi đồng bộ: ' + err.message, 'error');
+    }
+  });
+
+  document.querySelectorAll('[data-close]').forEach((el) => {
+    el.addEventListener('click', () => {
+      const targetId = el.getAttribute('data-close');
+      if (targetId) $(targetId)?.classList.add('hidden');
+    });
+  });
+
+  window.addEventListener('popstate', () => {
+    if (!state.token) return;
+    const urlConvId = getConversationIdFromUrl();
+    if (urlConvId) {
+      openConversation(urlConvId, { updateUrl: false });
+    } else {
+      startNewChat({ updateUrl: false });
+    }
+  });
+
+  // Boot (default Light theme)
+  applyTheme(localStorage.getItem(STORAGE_THEME_KEY) || 'light');
+  initSession();
+})();
