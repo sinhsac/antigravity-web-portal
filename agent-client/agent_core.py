@@ -7,6 +7,7 @@ shell commands, system metrics, and file browsing.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import logging.handlers
@@ -30,6 +31,10 @@ from typing import Any, Callable, Dict, List, Optional
 
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
+
+AGENT_VERSION = "1.2.0"
+GITHUB_RELEASES_API = "https://api.github.com/repos/sinhsac/antigravity-web-portal/releases/latest"
+GITHUB_RELEASES_PAGE = "https://github.com/sinhsac/antigravity-web-portal/releases/latest"
 
 APP_DIR = Path.home() / ".myai-agent"
 CONFIG_FILE = APP_DIR / "config.json"
@@ -1045,3 +1050,101 @@ class AgentRuntime:
             "truncated": size > max_bytes,
             "content": raw.decode("utf-8", errors="replace"),
         }
+
+    def write_file_content(self, file_path: str, content: str) -> Dict[str, Any]:
+        target = Path(file_path or "").expanduser().resolve()
+        data = str(content if content is not None else "")
+        if len(data.encode("utf-8")) > 4 * 1024 * 1024:
+            raise ValueError("Nội dung vượt quá giới hạn chỉnh sửa 4MB.")
+        if not target.parent.exists():
+            raise ValueError(f"Thư mục cha không tồn tại: {target.parent}")
+        target.write_text(data, encoding="utf-8")
+        self.events.log("info", "file_save", f"Đã lưu file: {target.name}")
+        return {"path": str(target), "size": target.stat().st_size, "savedAt": iso_now()}
+
+    def upload_file(self, target_dir: str, filename: str, data_base64: str, is_chat_attachment: bool = False) -> Dict[str, Any]:
+        raw_b64 = re.sub(r"^data:[^;]+;base64,", "", str(data_base64 or ""))
+        if not raw_b64:
+            raise ValueError("Dữ liệu file trống.")
+        buf = base64.b64decode(raw_b64)
+        if len(buf) > 15 * 1024 * 1024:
+            raise ValueError("File vượt quá giới hạn 15MB.")
+        safe = re.sub(r"[^\w.\-() ]+", "_", Path(str(filename or "upload.bin")).name).strip()[:120] or "upload.bin"
+        dest_dir = Path(target_dir or self.config.get("default_cwd") or str(Path.home())).expanduser().resolve()
+        if is_chat_attachment:
+            cand = dest_dir / ".myai-uploads"
+            try:
+                cand.mkdir(parents=True, exist_ok=True)
+                dest_dir = cand
+            except Exception:
+                dest_dir = APP_DIR / "uploads"
+                dest_dir.mkdir(parents=True, exist_ok=True)
+            final_name = f"{int(time.time() * 1000)}-{safe}"
+        else:
+            if not dest_dir.exists() or not dest_dir.is_dir():
+                raise ValueError(f"Thư mục đích không tồn tại: {dest_dir}")
+            final_name = safe
+        out_path = dest_dir / final_name
+        out_path.write_bytes(buf)
+        self.events.log("info", "file_upload", f"Nhận file {final_name} ({len(buf)} bytes)")
+        return {"path": str(out_path), "filename": final_name, "size": len(buf), "savedAt": iso_now()}
+
+    def download_file(self, file_path: str) -> Dict[str, Any]:
+        target = Path(file_path or "").expanduser().resolve()
+        if not target.exists() or not target.is_file():
+            raise ValueError("File không tồn tại.")
+        size = target.stat().st_size
+        if size > 15 * 1024 * 1024:
+            raise ValueError("File lớn hơn 15MB (giới hạn tải qua WebSocket tunnel).")
+        raw = target.read_bytes()
+        self.events.log("info", "file_download", f"Gửi file tải về: {target.name} ({size} bytes)")
+        return {
+            "path": str(target),
+            "filename": target.name,
+            "size": size,
+            "dataBase64": base64.b64encode(raw).decode("ascii"),
+        }
+
+
+def _parse_semver(tag: str) -> tuple:
+    nums = [int(x) for x in re.findall(r"\d+", str(tag or ""))[:3]]
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums)
+
+
+_UPDATE_CACHE: Dict[str, Any] = {"data": None, "expires": 0.0}
+
+
+def check_for_updates(force: bool = False) -> Dict[str, Any]:
+    now = time.time()
+    if not force and _UPDATE_CACHE["data"] and _UPDATE_CACHE["expires"] > now:
+        return _UPDATE_CACHE["data"]
+
+    result = {
+        "currentVersion": f"v{AGENT_VERSION}",
+        "latestVersion": f"v{AGENT_VERSION}",
+        "hasUpdate": False,
+        "releaseUrl": GITHUB_RELEASES_PAGE,
+        "publishedAt": "",
+        "error": None,
+    }
+    try:
+        req = urllib.request.Request(
+            GITHUB_RELEASES_API,
+            headers={"Accept": "application/vnd.github+json", "User-Agent": f"MyAI-Agent/{AGENT_VERSION}"},
+        )
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        tag = str(data.get("tag_name") or "").strip()
+        if tag:
+            result["latestVersion"] = tag
+            result["releaseUrl"] = str(data.get("html_url") or GITHUB_RELEASES_PAGE)
+            result["publishedAt"] = str(data.get("published_at") or "")
+            result["hasUpdate"] = _parse_semver(tag) > _parse_semver(AGENT_VERSION)
+    except Exception as e:
+        result["error"] = str(e)
+
+    _UPDATE_CACHE["data"] = result
+    _UPDATE_CACHE["expires"] = now + 1800
+    return result

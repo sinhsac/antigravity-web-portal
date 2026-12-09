@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const config = require('./config');
 const agentKeyStore = require('./agentKeyStore');
+const notifyService = require('./notifyService');
 
 const MAX_BUFFERED_EVENTS = 8000;
 const RECENT_RUN_TTL_MS = 90 * 1000;
@@ -19,6 +20,9 @@ const remoteRuns = new Map();
 const recentRemoteRuns = new Map();
 // Rolling server-side event log for remote agents
 const eventLogs = [];
+
+// Track debounced offline notifications so brief <15s Wi-Fi blips never spam Telegram
+const offlineNotifyTimers = new Map();
 
 function recordEvent({ level = 'info', agentId = null, agentName = '', ownerUserId = null, ownerUsername = '', action = '', message = '' }) {
   eventLogs.unshift({
@@ -446,6 +450,10 @@ function handleAgentMessage(agent, msg) {
       }
     }
 
+    if (eventName === 'result' && payload.result?.response) {
+      runState.finalResponse = String(payload.result.response);
+    }
+
     if (eventName === 'done') {
       recordEvent({
         level: payload.exitCode === 0 ? 'info' : 'warn',
@@ -455,6 +463,16 @@ function handleAgentMessage(agent, msg) {
         ownerUsername: agent.ownerUsername,
         action: 'chat_done',
         message: `Kết thúc phiên chat (exit ${payload.exitCode ?? 0}${payload.aborted ? ', đã dừng' : ''})`,
+      });
+      const durationSec = (Date.now() - new Date(runState.startedAt).getTime()) / 1000;
+      notifyService.notifyRunFinished({
+        agentName: agent.name,
+        conversationId: runState.conversationId,
+        prompt: runState.prompt,
+        responsePreview: runState.finalResponse || payload.stderr || '',
+        exitCode: payload.exitCode,
+        aborted: payload.aborted,
+        durationSec,
       });
       finalizeRemoteRun(runState, payload);
       return;
@@ -480,7 +498,7 @@ function handleAgentMessage(agent, msg) {
 function attachWebSocketServer(httpServer) {
   const wss = new WebSocketServer({
     noServer: true,
-    maxPayload: 16 * 1024 * 1024,
+    maxPayload: 24 * 1024 * 1024,
   });
 
   httpServer.on('upgrade', (req, socket, head) => {
@@ -577,6 +595,18 @@ function attachWebSocketServer(httpServer) {
 
         connectedAgents.set(agentId, authedAgent);
         agentKeyStore.updateKeyAgentInfo(keyRec.id, authedAgent);
+
+        // Cancel pending offline alert if PC reconnected within 15s, else notify back online
+        if (offlineNotifyTimers.has(agentId)) {
+          clearTimeout(offlineNotifyTimers.get(agentId));
+          offlineNotifyTimers.delete(agentId);
+        } else if (authedAgent.ownerRole === 'admin') {
+          notifyService.notifyAgentStatus({
+            agentName: authedAgent.name,
+            online: true,
+            detail: `${authedAgent.platform}/${authedAgent.hostname} (${authedAgent.remoteIp})`,
+          });
+        }
 
         // Resume any active runs waiting in grace period AND re-hydrate runs that survived a server restart
         const activeRunSeqs = {};
@@ -712,6 +742,23 @@ function attachWebSocketServer(httpServer) {
         action: 'disconnected',
         message: `PC Agent "${authedAgent.name}" tạm ngắt kết nối (code ${code}) — chờ tự động kết nối lại`,
       });
+
+      if (isCurrentSocket && authedAgent.ownerRole === 'admin') {
+        const aid = authedAgent.agentId;
+        const aname = authedAgent.name;
+        const t = setTimeout(() => {
+          offlineNotifyTimers.delete(aid);
+          if (!connectedAgents.has(aid)) {
+            notifyService.notifyAgentStatus({
+              agentName: aname,
+              online: false,
+              detail: `Chưa kết nối lại sau 15 giây (code ${code})`,
+            });
+          }
+        }, 15000);
+        t.unref?.();
+        offlineNotifyTimers.set(aid, t);
+      }
     });
 
     ws.on('error', () => {

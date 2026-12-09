@@ -63,6 +63,7 @@ function loadLocalMeta() {
         ...DEFAULT_META.preferences,
         ...(parsed.preferences || {}),
       },
+      notifications: parsed.notifications || {},
     };
   } catch {
     return structuredClone(DEFAULT_META);
@@ -216,9 +217,65 @@ async function pullCloudMetadata(token) {
       synced++;
     }
     saveLocalMeta(meta);
+
+    // Also best-effort pull quickPrompts from MongoDB if present
+    try {
+      const qpRes = await callAuthApi(`/data/${SCHEMA_PROMPTS}?limit=1&sort=updated_at&order=desc`, {
+        method: 'GET',
+        token,
+        timeoutMs: 8000,
+      });
+      const qpItems = qpRes.data?.items || qpRes.data?.data || [];
+      if (qpRes.ok && Array.isArray(qpItems) && qpItems.length > 0) {
+        const doc = qpItems[0].data || qpItems[0];
+        if (Array.isArray(doc.quick_prompts) && doc.quick_prompts.length > 0) {
+          meta.quickPrompts = doc.quick_prompts;
+          saveLocalMeta(meta);
+        }
+      }
+    } catch {
+      // ignore
+    }
+
     return { synced };
   } catch (err) {
     return { synced: 0, error: err.message };
+  }
+}
+
+async function syncQuickPromptsToCloud(token, quickPrompts) {
+  if (!config.enableCloudSync || !token || !Array.isArray(quickPrompts)) return;
+  try {
+    const existing = await callAuthApi(`/data/${SCHEMA_PROMPTS}?limit=1`, {
+      method: 'GET',
+      token,
+      timeoutMs: 8000,
+    });
+    const items = existing.data?.items || existing.data?.data || [];
+    const payload = {
+      quick_prompts: quickPrompts,
+      synced_at: new Date().toISOString(),
+    };
+    if (existing.ok && Array.isArray(items) && items.length > 0) {
+      const docId = items[0].id || items[0]._id;
+      if (docId) {
+        await callAuthApi(`/data/${SCHEMA_PROMPTS}/${encodeURIComponent(docId)}`, {
+          method: 'PATCH',
+          token,
+          body: payload,
+          timeoutMs: 8000,
+        });
+        return;
+      }
+    }
+    await callAuthApi(`/data/${SCHEMA_PROMPTS}`, {
+      method: 'POST',
+      token,
+      body: payload,
+      timeoutMs: 8000,
+    });
+  } catch {
+    // Non-fatal
   }
 }
 
@@ -233,4 +290,5 @@ module.exports = {
   syncConversationToCloud,
   deleteConversationFromCloud,
   pullCloudMetadata,
+  syncQuickPromptsToCloud,
 };

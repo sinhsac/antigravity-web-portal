@@ -17,7 +17,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link id="hljs-theme" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github.min.css" />
-  <link rel="stylesheet" href="/styles.css?v=20261209-1" />
+  <link rel="stylesheet" href="/styles.css?v=20261209-2" />
 </head>
 <body>
   <!-- LOGIN SCREEN -->
@@ -134,6 +134,7 @@
             <div class="conv-title-wrap">
               <h2 id="current-title" class="current-title" title="Bấm để đổi tên">Cuộc trò chuyện mới</h2>
               <button id="btn-rename-current" class="icon-btn icon-btn-xs hidden" title="Đổi tên">✎</button>
+              <button id="btn-export-md" class="icon-btn icon-btn-xs hidden" title="Xuất hội thoại ra Markdown (.md)">⬇</button>
               <span id="current-id-badge" class="id-badge desktop-only hidden" title="Bấm để copy Conversation ID"></span>
             </div>
             <button id="mobile-meta-pill" type="button" class="mobile-meta-pill mobile-only" title="Chạm để đổi Model / Thư mục">
@@ -228,7 +229,10 @@
           <div id="welcome-stats" class="welcome-stats"></div>
 
           <div class="quick-prompts-section">
-            <div class="section-label">Tác vụ nhanh</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+              <div class="section-label" style="margin:0;">Tác vụ nhanh</div>
+              <button id="btn-manage-prompts" type="button" class="btn btn-ghost btn-xs">✎ Tùy biến</button>
+            </div>
             <div id="quick-prompts-grid" class="quick-prompts-grid"></div>
           </div>
         </div>
@@ -271,11 +275,15 @@
           <span class="bg-pill" title="Tác vụ chạy ngầm trên máy chủ ngay cả khi bạn đóng tab hoặc chuyển sang chat khác">● Chạy ẩn</span>
         </div>
 
+        <div id="chat-attachments-bar" class="chat-attachments-bar hidden"></div>
+
         <form id="composer-form" class="composer-box">
+          <input id="chat-file-input" type="file" multiple class="hidden" />
+          <button id="btn-attach-file" type="button" class="icon-btn icon-btn-xs attach-btn" title="Đính kèm ảnh / file cho AGY đọc">📎</button>
           <textarea
             id="prompt-input"
             rows="1"
-            placeholder="Nhắn cho AGY... (gõ /sh <lệnh> để chạy bash nhanh)"
+            placeholder="Nhắn cho AGY... (gõ /sh <lệnh> hoặc dán/đính kèm ảnh)"
           ></textarea>
           <div class="composer-actions">
             <button id="btn-stop" type="button" class="btn btn-danger btn-sm hidden" title="Dừng tác vụ đang chạy">
@@ -317,15 +325,24 @@
           <button id="btn-file-up" class="btn btn-secondary btn-xs">⬆ Lên</button>
           <input id="file-path-input" type="text" class="file-path-input" />
           <button id="btn-file-go" class="btn btn-secondary btn-xs">Đi tới</button>
+          <input id="file-upload-input" type="file" multiple class="hidden" />
+          <button id="btn-file-upload" class="btn btn-secondary btn-xs" title="Tải file lên thư mục này">⬆ Upload</button>
           <button id="btn-file-set-cwd" class="btn btn-primary btn-xs">Đặt CWD</button>
         </div>
         <div id="file-list" class="file-list"></div>
         <div id="file-preview-wrap" class="file-preview-wrap hidden">
           <div class="file-preview-header">
-            <code id="file-preview-title"></code>
-            <button id="btn-close-preview" class="icon-btn icon-btn-xs">✕</button>
+            <code id="file-preview-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></code>
+            <div style="display:flex;gap:5px;align-items:center;flex-shrink:0;">
+              <button id="btn-file-edit" type="button" class="btn btn-secondary btn-xs">✏ Sửa</button>
+              <button id="btn-file-save" type="button" class="btn btn-primary btn-xs hidden">💾 Lưu</button>
+              <button id="btn-file-cancel-edit" type="button" class="btn btn-ghost btn-xs hidden">Hủy</button>
+              <button id="btn-file-download" type="button" class="btn btn-secondary btn-xs">⬇ Tải</button>
+              <button id="btn-close-preview" type="button" class="icon-btn icon-btn-xs">✕</button>
+            </div>
           </div>
           <pre id="file-preview-content" class="file-preview-content"></pre>
+          <textarea id="file-editor-textarea" class="file-editor-textarea hidden" spellcheck="false"></textarea>
         </div>
       </div>
     </div>
@@ -343,10 +360,23 @@
         <button type="button" class="modal-tab active" data-agent-tab="agents">Máy kết nối</button>
         <button type="button" class="modal-tab" data-agent-tab="keys">Agent Keys</button>
         <button type="button" class="modal-tab" data-agent-tab="logs">Event Logs</button>
+        <button type="button" class="modal-tab" data-agent-tab="notify">🔔 Telegram</button>
       </div>
       <div id="modal-agents-body" class="modal-body">
         <div class="muted">Đang tải...</div>
       </div>
+    </div>
+  </div>
+
+  <!-- MODAL: QUICK PROMPTS MANAGER -->
+  <div id="modal-prompts" class="modal hidden">
+    <div class="modal-backdrop" data-close="modal-prompts"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3>✎ Tùy biến Tác vụ nhanh (Quick Prompts)</h3>
+        <button class="icon-btn" data-close="modal-prompts">✕</button>
+      </div>
+      <div id="modal-prompts-body" class="modal-body"></div>
     </div>
   </div>
 
@@ -368,6 +398,6 @@
   <script src="https://cdn.jsdelivr.net/npm/marked@14.1.2/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.7/dist/purify.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/common.min.js"></script>
-  <script src="/app.js?v=20261209-1"></script>
+  <script src="/app.js?v=20261209-2"></script>
 </body>
 </html>

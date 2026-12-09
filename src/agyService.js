@@ -8,6 +8,7 @@ const { spawn, execFile } = require('child_process');
 const { DatabaseSync } = require('node:sqlite');
 const config = require('./config');
 const cloudSync = require('./cloudSync');
+const notifyService = require('./notifyService');
 
 const CONVERSATION_ID_RE = /^[a-zA-Z0-9_-]{8,128}$/;
 const ALLOWED_MODES = new Set(['dangerously-skip-permissions', 'auto', 'accept-edits', 'plan']);
@@ -887,6 +888,18 @@ function startChatRun(options) {
 
     emitRunEvent(runState, 'done', donePayload);
     runState.subscribers.clear();
+
+    // Send Telegram notification if enabled (best-effort, non-blocking)
+    const durationSec = (Date.now() - new Date(runState.startedAt).getTime()) / 1000;
+    notifyService.notifyRunFinished({
+      agentName: `Local (${os.hostname()})`,
+      conversationId: runState.conversationId,
+      prompt: runState.prompt,
+      responsePreview: runState.finalResponse || donePayload.stderr || '',
+      exitCode: donePayload.exitCode,
+      aborted: donePayload.aborted,
+      durationSec,
+    });
   };
 
   const handleParsedLine = (parsed) => {

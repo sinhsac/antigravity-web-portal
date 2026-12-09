@@ -47,6 +47,7 @@ python3 build-binary.py
 ```
 File thực thi tạo ra nằm trong thư mục `dist/`.
 
-## Event Logs
-- Xem trực tiếp trên Dashboard cục bộ (`http://127.0.0.1:43120`) hoặc ngay trên Web Portal (**🤖 Keys → Event Logs**).
-- File log xoay vòng lưu tại `~/.myai-agent/events.log`.
+## Event Logs & Tự kiểm tra cập nhật (v1.2.0+)
+- **Tự kiểm tra phiên bản mới**: Agent tự động kiểm tra bản phát hành mới nhất từ GitHub Releases khi khởi động, hiển thị banner thông báo trên Dashboard cục bộ (`http://127.0.0.1:43120`) và hỗ trợ bấm kiểm tra thủ công ngay trong menu System Tray (**🔄 Kiểm tra cập nhật**) hoặc nút **🔄 Cập nhật** trên Dashboard.
+- **Hỗ trợ Upload / Sửa / Tải file từ xa**: Nhận trực tiếp file đính kèm chat (ảnh chụp màn hình, log, mã nguồn tối đa 15MB) và thao tác Sửa / Upload / Download file từ Trình duyệt file trên Web Portal.
+- **Event Logs**: Xem trực tiếp trên Dashboard cục bộ (`http://127.0.0.1:43120`) hoặc ngay trên Web Portal (**🤖 Keys → Event Logs**). File log xoay vòng lưu tại `~/.myai-agent/events.log`.

@@ -12,6 +12,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 import webbrowser
 from pathlib import Path
@@ -19,11 +20,13 @@ from typing import Any
 
 import autostart
 from agent_core import (
+    AGENT_VERSION,
     EVENT_LOG_FILE,
     IS_MAC,
     IS_WINDOWS,
     AgentRuntime,
     EventLogger,
+    check_for_updates,
     load_config,
     save_config,
 )
@@ -152,6 +155,15 @@ def main() -> None:
     ui_server = start_local_ui_server(runtime, ws_client, events, port=ui_port)
     ws_client.start()
 
+    # Background startup update check (non-blocking)
+    def bg_update_check() -> None:
+        time.sleep(8)
+        u = check_for_updates(force=False)
+        if u.get("hasUpdate"):
+            events.log("info", "update_available", f"Đã có bản MyAI Agent mới {u['latestVersion']} (hiện tại {u['currentVersion']}): {u['releaseUrl']}")
+
+    threading.Thread(target=bg_update_check, daemon=True).start()
+
     if args.open_ui or not cfg.get("agent_key"):
         try:
             webbrowser.open(ui_url)
@@ -189,6 +201,17 @@ def main() -> None:
             except Exception as e:
                 events.log("error", "autostart", f"Lỗi cấu hình khởi động cùng OS: {e}")
 
+        def on_check_updates(_icon: Any, _item: Any) -> None:
+            def run_chk() -> None:
+                u = check_for_updates(force=True)
+                if u.get("hasUpdate"):
+                    events.log("info", "update_available", f"Có bản mới {u['latestVersion']} — mở trang tải Release...")
+                    webbrowser.open(u.get("releaseUrl") or "https://github.com/sinhsac/antigravity-web-portal/releases/latest")
+                else:
+                    events.log("info", "update_check", f"Đang dùng bản mới nhất (v{AGENT_VERSION}).")
+                    webbrowser.open(ui_url)
+            threading.Thread(target=run_chk, daemon=True).start()
+
         def on_quit(icon: Any, _item: Any) -> None:
             events.log("info", "shutdown", "Đang thoát MyAI PC Agent...")
             ws_client.stop()
@@ -205,6 +228,7 @@ def main() -> None:
                 on_toggle_autostart,
                 checked=lambda _item: autostart.is_enabled(),
             ),
+            pystray.MenuItem(f"🔄 Kiểm tra cập nhật (v{AGENT_VERSION})", on_check_updates),
             pystray.MenuItem("↻ Kết nối lại ngay", on_reconnect),
             pystray.MenuItem("📄 Mở file events.log", on_open_log),
             pystray.Menu.SEPARATOR,

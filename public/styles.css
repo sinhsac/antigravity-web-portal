@@ -1465,6 +1465,78 @@ body.keyboard-open .scroll-bottom-btn { bottom: 72px; }
 /* ============================================================
    COMPOSER
    ============================================================ */
+.chat-attachments-bar {
+  max-width: 880px;
+  margin: 0 auto 7px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border-radius: 99px;
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 500;
+  max-width: 240px;
+}
+.attach-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-chip button {
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-weight: 700;
+  padding: 0 2px;
+}
+.attach-btn {
+  align-self: flex-end;
+  margin-bottom: 3px;
+  font-size: 16px;
+}
+
+.msg-copy-btn {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.msg-copy-btn:hover { color: var(--text); border-color: var(--border-strong); background: var(--bg-panel); }
+
+.file-editor-textarea {
+  width: 100%;
+  min-height: 280px;
+  max-height: 48dvh;
+  padding: 11px;
+  border: none;
+  outline: none;
+  resize: vertical;
+  background: var(--bg-code);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.notify-form { display: flex; flex-direction: column; gap: 12px; }
+.notify-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+.notify-check input { width: 17px; height: 17px; accent-color: var(--primary); }
+
 .composer-wrap {
   padding: 10px 14px calc(12px + env(safe-area-inset-bottom));
   background: var(--bg-elevated);

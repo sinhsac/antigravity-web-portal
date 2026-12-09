@@ -34,6 +34,8 @@
     termHistory: [],
     termHistoryIdx: -1,
     currentFileDir: '',
+    currentPreviewFile: null,
+    pendingFiles: [],
   };
 
   // DOM helpers
@@ -72,6 +74,7 @@
 
     currentTitle: $('current-title'),
     btnRenameCurrent: $('btn-rename-current'),
+    btnExportMd: $('btn-export-md'),
     currentIdBadge: $('current-id-badge'),
     mobileMetaPill: $('mobile-meta-pill'),
     mobileMetaText: $('mobile-meta-text'),
@@ -98,6 +101,7 @@
     welcomeScreen: $('welcome-screen'),
     welcomeStats: $('welcome-stats'),
     quickPromptsGrid: $('quick-prompts-grid'),
+    btnManagePrompts: $('btn-manage-prompts'),
     messagesList: $('messages-list'),
 
     terminalDrawer: $('terminal-drawer'),
@@ -112,6 +116,9 @@
     streamStatusBar: $('stream-status-bar'),
     streamStatusText: $('stream-status-text'),
     streamTimer: $('stream-timer'),
+    chatAttachmentsBar: $('chat-attachments-bar'),
+    chatFileInput: $('chat-file-input'),
+    btnAttachFile: $('btn-attach-file'),
     composerForm: $('composer-form'),
     promptInput: $('prompt-input'),
     btnSend: $('btn-send'),
@@ -123,17 +130,26 @@
     btnFileUp: $('btn-file-up'),
     filePathInput: $('file-path-input'),
     btnFileGo: $('btn-file-go'),
+    fileUploadInput: $('file-upload-input'),
+    btnFileUpload: $('btn-file-upload'),
     btnFileSetCwd: $('btn-file-set-cwd'),
     fileList: $('file-list'),
     filePreviewWrap: $('file-preview-wrap'),
     filePreviewTitle: $('file-preview-title'),
     filePreviewContent: $('file-preview-content'),
+    fileEditorTextarea: $('file-editor-textarea'),
+    btnFileEdit: $('btn-file-edit'),
+    btnFileSave: $('btn-file-save'),
+    btnFileCancelEdit: $('btn-file-cancel-edit'),
+    btnFileDownload: $('btn-file-download'),
     btnClosePreview: $('btn-close-preview'),
     modalArtifact: $('modal-artifact'),
     artifactModalTitle: $('artifact-modal-title'),
     artifactModalBody: $('artifact-modal-body'),
     modalAgents: $('modal-agents'),
     modalAgentsBody: $('modal-agents-body'),
+    modalPrompts: $('modal-prompts'),
+    modalPromptsBody: $('modal-prompts-body'),
     toastContainer: $('toast-container'),
   };
 
@@ -796,6 +812,7 @@
     }
     els.currentTitle.textContent = 'Cuộc trò chuyện mới';
     els.btnRenameCurrent.classList.add('hidden');
+    els.btnExportMd?.classList.add('hidden');
     els.currentIdBadge.classList.add('hidden');
     els.artifactsBar.classList.add('hidden');
     els.messagesList.innerHTML = '';
@@ -825,6 +842,7 @@
 
       els.currentTitle.textContent = data.title || `Session ${data.id.slice(0, 8)}`;
       els.btnRenameCurrent.classList.remove('hidden');
+      els.btnExportMd?.classList.remove('hidden');
       els.currentIdBadge.textContent = data.id.slice(0, 8);
       els.currentIdBadge.dataset.fullId = data.id;
       els.currentIdBadge.classList.remove('hidden');
@@ -1458,12 +1476,29 @@
     const wrap = document.createElement('div');
     wrap.className = 'msg msg-assistant';
 
+    const fullReplyText = (msg.blocks || [])
+      .filter((b) => b.type === 'text' && b.text)
+      .map((b) => b.text)
+      .join('\n\n')
+      .trim();
+
     const header = document.createElement('div');
     header.className = 'msg-header';
     header.innerHTML = `
       <span class="msg-model-badge">✦ ${escapeHtml(msg.model || 'AGY')}</span>
-      <span>${msg.createdAt ? timeAgo(msg.createdAt) : ''}</span>
+      <span style="display:inline-flex;align-items:center;gap:8px;">
+        ${fullReplyText ? '<button type="button" class="msg-copy-btn" title="Copy toàn bộ nội dung trả lời">📋 Copy</button>' : ''}
+        <span>${msg.createdAt ? timeAgo(msg.createdAt) : ''}</span>
+      </span>
     `;
+    const copyBtn = header.querySelector('.msg-copy-btn');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', () => {
+        navigator.clipboard?.writeText(fullReplyText);
+        copyBtn.textContent = '✓ Copied';
+        setTimeout(() => (copyBtn.textContent = '📋 Copy'), 1500);
+      });
+    }
     wrap.appendChild(header);
 
     const blocksWrap = document.createElement('div');
@@ -1835,6 +1870,28 @@
         liveBadge.style.color = 'var(--text-muted)';
       }
 
+      // Add 1-click Copy full response button on completed live turn
+      const streamedFullText = Array.from(stepNodes.entries())
+        .filter(([k]) => k.startsWith('text-'))
+        .map(([, v]) => v.text)
+        .join('\n\n')
+        .trim();
+      if (streamedFullText && !header.querySelector('.msg-copy-btn')) {
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'msg-copy-btn';
+        copyBtn.textContent = '📋 Copy';
+        copyBtn.addEventListener('click', () => {
+          navigator.clipboard?.writeText(streamedFullText);
+          copyBtn.textContent = '✓ Copied';
+          setTimeout(() => (copyBtn.textContent = '📋 Copy'), 1500);
+        });
+        header.appendChild(copyBtn);
+      }
+      if (state.currentConvId) {
+        els.btnExportMd?.classList.remove('hidden');
+      }
+
       if (finalUsage || finalDuration) {
         const usageEl = document.createElement('div');
         usageEl.className = 'msg-usage';
@@ -1888,9 +1945,56 @@
     );
   }
 
+  function readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Không đọc được file: ' + file.name));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function renderPendingAttachments() {
+    if (!els.chatAttachmentsBar) return;
+    if (!state.pendingFiles.length) {
+      els.chatAttachmentsBar.classList.add('hidden');
+      els.chatAttachmentsBar.innerHTML = '';
+      return;
+    }
+    els.chatAttachmentsBar.classList.remove('hidden');
+    els.chatAttachmentsBar.innerHTML = '';
+    state.pendingFiles.forEach((f, idx) => {
+      const chip = document.createElement('span');
+      chip.className = 'attach-chip';
+      const ico = f.type?.startsWith('image/') ? '🖼' : '📄';
+      const kb = Math.max(1, Math.round(f.size / 1024));
+      chip.innerHTML = `<span>${ico} ${escapeHtml(f.name)} (${kb}KB)</span><button type="button" title="Bỏ file">✕</button>`;
+      chip.querySelector('button').addEventListener('click', () => {
+        state.pendingFiles.splice(idx, 1);
+        renderPendingAttachments();
+      });
+      els.chatAttachmentsBar.appendChild(chip);
+    });
+  }
+
+  function addPendingFiles(fileList) {
+    for (const f of Array.from(fileList || [])) {
+      if (f.size > 15 * 1024 * 1024) {
+        showToast(`File "${f.name}" lớn hơn 15MB, bỏ qua.`, 'error');
+        continue;
+      }
+      if (state.pendingFiles.length >= 6) {
+        showToast('Tối đa 6 file đính kèm mỗi lượt.', 'error');
+        break;
+      }
+      state.pendingFiles.push(f);
+    }
+    renderPendingAttachments();
+  }
+
   async function sendPrompt() {
-    const prompt = els.promptInput.value.trim();
-    if (!prompt || state.isStreaming) return;
+    let prompt = els.promptInput.value.trim();
+    if ((!prompt && !state.pendingFiles.length) || state.isStreaming) return;
 
     // Built-in /sh instant shell shortcut
     if (prompt.startsWith('/sh ')) {
@@ -1899,6 +2003,36 @@
         els.promptInput.value = '';
         autoResizeTextarea();
         await runInlineShell(cmd);
+        return;
+      }
+    }
+
+    // Upload any attached images/files to the selected agent first
+    if (state.pendingFiles.length > 0) {
+      const filesToUpload = state.pendingFiles.slice();
+      els.btnSend.disabled = true;
+      showToast(`Đang tải ${filesToUpload.length} file đính kèm lên máy...`, 'info');
+      const uploadedPaths = [];
+      try {
+        for (const file of filesToUpload) {
+          const dataBase64 = await readFileAsBase64(file);
+          const up = await apiFetch('/api/chat/upload', {
+            method: 'POST',
+            body: {
+              filename: file.name,
+              dataBase64,
+              cwd: els.selectCwd.value,
+            },
+          });
+          uploadedPaths.push(up.path);
+        }
+        state.pendingFiles = [];
+        renderPendingAttachments();
+        const attachNote = uploadedPaths.map((p) => `[Đính kèm file/ảnh trên máy để đọc/xem: ${p}]`).join('\n');
+        prompt = prompt ? `${prompt}\n\n${attachNote}` : `Hãy đọc và phân tích các file đính kèm sau:\n${attachNote}`;
+      } catch (err) {
+        els.btnSend.disabled = false;
+        showToast('Lỗi upload file đính kèm: ' + err.message, 'error');
         return;
       }
     }
@@ -2159,13 +2293,26 @@
     }
   }
 
+  function setFileEditorMode(editing) {
+    els.filePreviewContent.classList.toggle('hidden', editing);
+    els.fileEditorTextarea.classList.toggle('hidden', !editing);
+    els.btnFileEdit.classList.toggle('hidden', editing);
+    els.btnFileSave.classList.toggle('hidden', !editing);
+    els.btnFileCancelEdit.classList.toggle('hidden', !editing);
+  }
+
   async function previewFile(filePath) {
+    state.currentPreviewFile = { path: filePath, content: '', truncated: false };
+    setFileEditorMode(false);
     els.filePreviewTitle.textContent = filePath;
     els.filePreviewContent.textContent = 'Đang đọc file...';
     els.filePreviewWrap.classList.remove('hidden');
     try {
       const data = await apiFetch(`/api/system/file-preview?path=${encodeURIComponent(filePath)}`);
+      state.currentPreviewFile = { path: data.path || filePath, content: data.content || '', truncated: Boolean(data.truncated) };
       els.filePreviewContent.textContent = data.content + (data.truncated ? '\n\n... [file > 256KB, chỉ hiển thị phần đầu]' : '');
+      els.btnFileEdit.disabled = Boolean(data.truncated);
+      els.btnFileEdit.title = data.truncated ? 'File > 256KB không hỗ trợ sửa trực tiếp' : 'Chỉnh sửa & lưu file';
     } catch (err) {
       els.filePreviewContent.textContent = 'Lỗi: ' + err.message;
     }
@@ -2432,6 +2579,189 @@
       } catch (err) {
         els.modalAgentsBody.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
       }
+      return;
+    }
+
+    if (tab === 'notify') {
+      try {
+        const data = await apiFetch('/api/notifications/config');
+        const cfg = data.config || {};
+        els.modalAgentsBody.innerHTML = `
+          <form id="notify-form" class="notify-form">
+            <label class="notify-check">
+              <input id="nf-enabled" type="checkbox" ${cfg.telegramEnabled ? 'checked' : ''} />
+              <strong>Bật thông báo Telegram tự động</strong>
+            </label>
+            <label class="field">
+              <span>Telegram Bot Token ${cfg.hasBotToken ? `(đã lưu: ${escapeHtml(cfg.telegramBotTokenMasked)})` : ''}</span>
+              <input id="nf-token" type="password" placeholder="${cfg.hasBotToken ? 'Để trống nếu giữ nguyên token cũ' : '123456:ABC-DEF...'}" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>Telegram Chat ID</span>
+              <input id="nf-chat" type="text" value="${escapeHtml(cfg.telegramChatId || '')}" placeholder="VD: 123456789 hoặc -100..." />
+            </label>
+            <label class="field">
+              <span>Portal Base URL (để gắn link mở lại chat)</span>
+              <input id="nf-url" type="text" value="${escapeHtml(cfg.portalBaseUrl || 'https://myai.hotrogiaiphapso.info')}" />
+            </label>
+            <label class="notify-check"><input id="nf-done" type="checkbox" ${cfg.notifyOnComplete ? 'checked' : ''} /> Báo khi tác vụ AGY chạy ẩn hoàn tất</label>
+            <label class="notify-check"><input id="nf-err" type="checkbox" ${cfg.notifyOnError ? 'checked' : ''} /> Báo khi tác vụ AGY gặp lỗi</label>
+            <label class="notify-check"><input id="nf-agent" type="checkbox" ${cfg.notifyOnAgentStatus ? 'checked' : ''} /> Báo khi PC Agent mất kết nối (&gt;15s) / kết nối lại</label>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+              <button type="submit" class="btn btn-primary btn-sm">💾 Lưu cấu hình</button>
+              <button type="button" id="btn-test-telegram" class="btn btn-secondary btn-sm">📨 Gửi tin nhắn thử</button>
+            </div>
+          </form>
+        `;
+        const form = els.modalAgentsBody.querySelector('#notify-form');
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          try {
+            const payload = {
+              telegramEnabled: form.querySelector('#nf-enabled').checked,
+              telegramChatId: form.querySelector('#nf-chat').value.trim(),
+              portalBaseUrl: form.querySelector('#nf-url').value.trim(),
+              notifyOnComplete: form.querySelector('#nf-done').checked,
+              notifyOnError: form.querySelector('#nf-err').checked,
+              notifyOnAgentStatus: form.querySelector('#nf-agent').checked,
+            };
+            const tok = form.querySelector('#nf-token').value.trim();
+            if (tok) payload.telegramBotToken = tok;
+            await apiFetch('/api/notifications/config', { method: 'PUT', body: payload });
+            showToast('Đã lưu cấu hình thông báo Telegram!', 'success');
+            await renderAgentsModalBody();
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+        form.querySelector('#btn-test-telegram').addEventListener('click', async () => {
+          try {
+            const tok = form.querySelector('#nf-token').value.trim();
+            const chat = form.querySelector('#nf-chat').value.trim();
+            await apiFetch('/api/notifications/test', {
+              method: 'POST',
+              body: { telegramBotToken: tok || undefined, telegramChatId: chat || undefined },
+            });
+            showToast('Đã gửi tin nhắn thử tới Telegram thành công!', 'success');
+          } catch (err) {
+            showToast('Lỗi gửi Telegram: ' + err.message, 'error');
+          }
+        });
+      } catch (err) {
+        els.modalAgentsBody.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
+      }
+    }
+  }
+
+  // ============================================================
+  // Quick Prompts Manager & Export Conversation Markdown
+  // ============================================================
+
+  function openPromptsModal() {
+    els.modalPrompts.classList.remove('hidden');
+    renderPromptsManager();
+  }
+
+  function renderPromptsManager() {
+    els.modalPromptsBody.innerHTML = '';
+
+    const addForm = document.createElement('form');
+    addForm.className = 'notify-form';
+    addForm.style.marginBottom = '16px';
+    addForm.innerHTML = `
+      <label class="field"><span>Tên tác vụ nhanh</span><input id="qp-new-label" required placeholder="VD: Deploy Production" /></label>
+      <label class="field"><span>Nội dung Prompt gửi cho AGY</span><textarea id="qp-new-prompt" rows="3" required style="padding:9px 11px;border:1px solid var(--border-strong);border-radius:10px;background:var(--bg);color:var(--text);font-family:inherit;font-size:13.5px;" placeholder="Pull code mới, chạy test và restart PM2..."></textarea></label>
+      <div><button type="submit" class="btn btn-primary btn-sm">+ Thêm tác vụ nhanh</button></div>
+    `;
+    addForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const label = addForm.querySelector('#qp-new-label').value.trim();
+      const prompt = addForm.querySelector('#qp-new-prompt').value.trim();
+      if (!label || !prompt) return;
+      const next = [...state.quickPrompts, { id: `qp-${Date.now()}`, label, prompt }];
+      try {
+        const res = await apiFetch('/api/preferences', { method: 'PUT', body: { quickPrompts: next } });
+        state.quickPrompts = res.quickPrompts || next;
+        renderQuickPrompts();
+        renderPromptsManager();
+        showToast('Đã thêm & đồng bộ tác vụ nhanh!', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+    els.modalPromptsBody.appendChild(addForm);
+
+    const list = document.createElement('div');
+    list.className = 'agent-card-list';
+    state.quickPrompts.forEach((qp, idx) => {
+      const card = document.createElement('div');
+      card.className = 'agent-card';
+      card.innerHTML = `
+        <div class="agent-card-info">
+          <div class="agent-card-title">${escapeHtml(qp.label)}</div>
+          <div class="agent-card-sub" style="white-space:pre-wrap;font-family:inherit;">${escapeHtml(qp.prompt)}</div>
+        </div>
+        <button type="button" class="btn btn-danger btn-xs">Xóa</button>
+      `;
+      card.querySelector('button').addEventListener('click', async () => {
+        const next = state.quickPrompts.filter((_, i) => i !== idx);
+        try {
+          const res = await apiFetch('/api/preferences', { method: 'PUT', body: { quickPrompts: next } });
+          state.quickPrompts = res.quickPrompts || next;
+          renderQuickPrompts();
+          renderPromptsManager();
+          showToast('Đã xóa tác vụ nhanh', 'info');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+      list.appendChild(card);
+    });
+    els.modalPromptsBody.appendChild(list);
+  }
+
+  async function exportCurrentConversationMarkdown() {
+    if (!state.currentConvId) return;
+    try {
+      const data = await apiFetch(`/api/conversations/${encodeURIComponent(state.currentConvId)}`);
+      const lines = [
+        `# ${data.title || data.id}`,
+        '',
+        `- **Conversation ID**: \`${data.id}\``,
+        `- **Workspace (CWD)**: \`${data.cwd || ''}\``,
+        `- **Model**: \`${data.model || ''}\``,
+        `- **Exported At**: ${new Date().toISOString()}`,
+        '',
+        '---',
+        '',
+      ];
+      for (const msg of data.messages || []) {
+        if (msg.role === 'user') {
+          lines.push('## 👤 User', '', msg.text || '', '');
+        } else if (msg.role === 'assistant') {
+          lines.push(`## ✦ Assistant (\`${msg.model || 'AGY'}\`)`, '');
+          for (const b of msg.blocks || []) {
+            if (b.type === 'text' && b.text) {
+              lines.push(b.text, '');
+            } else if (b.type === 'tool') {
+              const args = normalizeToolArgs(b.args);
+              const detail = args.CommandLine || args.Path || args.TargetFile || '';
+              lines.push(`> 🔧 **${b.name}**${detail ? `: \`${String(detail).slice(0, 140)}\`` : ''}`, '');
+            }
+          }
+        }
+      }
+      const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const safeTitle = String(data.title || data.id).replace(/[^\w\-\u00C0-\u1EF9 ]+/g, '_').trim().slice(0, 60) || 'chat';
+      a.download = `${safeTitle}.md`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast('Đã xuất hội thoại ra file Markdown (.md)', 'success');
+    } catch (err) {
+      showToast('Lỗi xuất Markdown: ' + err.message, 'error');
     }
   }
 
@@ -2676,7 +3006,100 @@
     els.modalFiles.classList.add('hidden');
     showToast(`Đã chuyển CWD sang ${state.currentFileDir}`, 'success');
   });
-  els.btnClosePreview.addEventListener('click', () => els.filePreviewWrap.classList.add('hidden'));
+  els.btnClosePreview.addEventListener('click', () => {
+    setFileEditorMode(false);
+    els.filePreviewWrap.classList.add('hidden');
+  });
+
+  els.btnFileEdit?.addEventListener('click', () => {
+    if (!state.currentPreviewFile) return;
+    els.fileEditorTextarea.value = state.currentPreviewFile.content || '';
+    setFileEditorMode(true);
+    els.fileEditorTextarea.focus();
+  });
+
+  els.btnFileCancelEdit?.addEventListener('click', () => setFileEditorMode(false));
+
+  els.btnFileSave?.addEventListener('click', async () => {
+    if (!state.currentPreviewFile?.path) return;
+    const content = els.fileEditorTextarea.value;
+    els.btnFileSave.disabled = true;
+    try {
+      await apiFetch('/api/system/file-save', {
+        method: 'POST',
+        body: { path: state.currentPreviewFile.path, content },
+      });
+      state.currentPreviewFile.content = content;
+      els.filePreviewContent.textContent = content;
+      setFileEditorMode(false);
+      showToast('Đã lưu file thành công!', 'success');
+    } catch (err) {
+      showToast('Lỗi lưu file: ' + err.message, 'error');
+    } finally {
+      els.btnFileSave.disabled = false;
+    }
+  });
+
+  els.btnFileDownload?.addEventListener('click', async () => {
+    if (!state.currentPreviewFile?.path) return;
+    try {
+      const headers = { Authorization: `Bearer ${state.token}` };
+      if (state.currentAgentId) headers['X-Agent-Id'] = state.currentAgentId;
+      const res = await fetch(`/api/system/file-download?path=${encodeURIComponent(state.currentPreviewFile.path)}`, { headers });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.error || `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = state.currentPreviewFile.path.split(/[/\\]/).pop() || 'file';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      showToast('Lỗi tải file: ' + err.message, 'error');
+    }
+  });
+
+  els.btnFileUpload?.addEventListener('click', () => els.fileUploadInput?.click());
+  els.fileUploadInput?.addEventListener('change', async () => {
+    const files = Array.from(els.fileUploadInput.files || []);
+    els.fileUploadInput.value = '';
+    if (!files.length) return;
+    for (const f of files) {
+      try {
+        const dataBase64 = await readFileAsBase64(f);
+        await apiFetch('/api/system/file-upload', {
+          method: 'POST',
+          body: { dir: state.currentFileDir, filename: f.name, dataBase64 },
+        });
+        showToast(`Đã upload "${f.name}"`, 'success');
+      } catch (err) {
+        showToast(`Lỗi upload "${f.name}": ${err.message}`, 'error');
+      }
+    }
+    loadFileDir(state.currentFileDir);
+  });
+
+  els.btnAttachFile?.addEventListener('click', () => els.chatFileInput?.click());
+  els.chatFileInput?.addEventListener('change', () => {
+    addPendingFiles(els.chatFileInput.files);
+    els.chatFileInput.value = '';
+  });
+  els.promptInput.addEventListener('paste', (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const pastedFiles = items
+      .filter((it) => it.kind === 'file')
+      .map((it) => it.getAsFile())
+      .filter(Boolean);
+    if (pastedFiles.length) {
+      addPendingFiles(pastedFiles);
+    }
+  });
+
+  els.btnManagePrompts?.addEventListener('click', openPromptsModal);
+  els.btnExportMd?.addEventListener('click', exportCurrentConversationMarkdown);
 
   els.btnCloudSync.addEventListener('click', async () => {
     try {

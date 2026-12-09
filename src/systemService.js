@@ -241,10 +241,88 @@ function readFilePreview(filePath) {
   }
 }
 
+function sanitizeFilename(name) {
+  const base = path.basename(String(name || 'file')).replace(/[^\w.\-() ]+/g, '_').trim();
+  return base.slice(0, 120) || 'upload.bin';
+}
+
+function writeFileContent(filePath, content) {
+  const resolved = path.resolve(String(filePath || ''));
+  if (!resolved) throw new Error('Đường dẫn file không hợp lệ.');
+  const text = String(content ?? '');
+  if (Buffer.byteLength(text, 'utf8') > 4 * 1024 * 1024) {
+    throw new Error('Nội dung file vượt quá giới hạn chỉnh sửa 4MB.');
+  }
+  const parent = path.dirname(resolved);
+  if (!fs.existsSync(parent)) {
+    throw new Error(`Thư mục cha không tồn tại: ${parent}`);
+  }
+  fs.writeFileSync(resolved, text, 'utf8');
+  const stat = fs.statSync(resolved);
+  return {
+    path: resolved,
+    size: stat.size,
+    savedAt: new Date().toISOString(),
+  };
+}
+
+function saveUploadedFile({ targetDir, filename, dataBase64, isChatAttachment = false }) {
+  const raw = String(dataBase64 || '').replace(/^data:[^;]+;base64,/, '');
+  if (!raw) throw new Error('Dữ liệu file trống.');
+  const buf = Buffer.from(raw, 'base64');
+  if (buf.length > 15 * 1024 * 1024) {
+    throw new Error('File vượt quá giới hạn 15MB.');
+  }
+  const safeName = sanitizeFilename(filename);
+  let dir = path.resolve(String(targetDir || config.defaultCwd));
+  if (isChatAttachment) {
+    const candidate = path.join(dir, '.myai-uploads');
+    try {
+      fs.mkdirSync(candidate, { recursive: true });
+      dir = candidate;
+    } catch {
+      dir = path.join(config.dataDir, 'uploads');
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  } else {
+    if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+      throw new Error(`Thư mục đích không tồn tại: ${dir}`);
+    }
+  }
+  const finalName = isChatAttachment ? `${Date.now()}-${safeName}` : safeName;
+  const fullPath = path.join(dir, finalName);
+  fs.writeFileSync(fullPath, buf);
+  return {
+    path: fullPath,
+    filename: finalName,
+    size: buf.length,
+    savedAt: new Date().toISOString(),
+  };
+}
+
+function readFileForDownload(filePath) {
+  const resolved = path.resolve(String(filePath || ''));
+  if (!fs.existsSync(resolved)) throw new Error('File không tồn tại.');
+  const stat = fs.statSync(resolved);
+  if (!stat.isFile()) throw new Error('Đường dẫn không phải là file.');
+  if (stat.size > 25 * 1024 * 1024) {
+    throw new Error('File lớn hơn 25MB, vui lòng tải bằng công cụ khác.');
+  }
+  return {
+    path: resolved,
+    filename: path.basename(resolved),
+    size: stat.size,
+    buffer: fs.readFileSync(resolved),
+  };
+}
+
 module.exports = {
   listWorkspaces,
   getSystemInfo,
   runShellCommand,
   listDirectory,
   readFilePreview,
+  writeFileContent,
+  saveUploadedFile,
+  readFileForDownload,
 };

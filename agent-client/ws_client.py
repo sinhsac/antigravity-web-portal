@@ -139,7 +139,7 @@ class AgentWebSocketClient:
                 async with websockets.connect(
                     server_url,
                     ssl=ssl_ctx,
-                    max_size=16 * 1024 * 1024,
+                    max_size=24 * 1024 * 1024,
                     open_timeout=15,
                     ping_interval=15,
                     ping_timeout=20,
@@ -317,6 +317,17 @@ class AgentWebSocketClient:
             return rt.list_files(str(params.get("path") or ""))
         if method == "read_file_preview":
             return rt.read_file_preview(str(params.get("path") or ""))
+        if method == "write_file_content":
+            return rt.write_file_content(str(params.get("path") or ""), str(params.get("content") or ""))
+        if method == "upload_file":
+            return rt.upload_file(
+                str(params.get("targetDir") or ""),
+                str(params.get("filename") or "upload.bin"),
+                str(params.get("dataBase64") or ""),
+                bool(params.get("isChatAttachment")),
+            )
+        if method == "download_file":
+            return rt.download_file(str(params.get("path") or ""))
         if method == "get_event_logs":
             return {"events": self.events.get_recent(int(params.get("limit") or 120))}
         raise ValueError(f"Unsupported RPC method: {method}")

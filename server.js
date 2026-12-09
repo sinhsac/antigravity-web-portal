@@ -13,6 +13,7 @@ const agyService = require('./src/agyService');
 const systemService = require('./src/systemService');
 const agentKeyStore = require('./src/agentKeyStore');
 const agentHub = require('./src/agentHub');
+const notifyService = require('./src/notifyService');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -38,7 +39,7 @@ app.use((_req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: '4mb' }));
+app.use(express.json({ limit: '22mb' }));
 
 // Strict rate limit on login & pairing endpoints
 const loginLimiter = rateLimit({
@@ -445,7 +446,47 @@ app.put('/api/preferences', auth.requireAuth, (req, res) => {
       }));
   }
   cloudSync.saveLocalMeta(meta);
+  if (Array.isArray(req.body?.quickPrompts)) {
+    cloudSync.syncQuickPromptsToCloud(req.authToken, meta.quickPrompts).catch(() => {});
+  }
   res.json({ preferences: meta.preferences, quickPrompts: meta.quickPrompts });
+});
+
+// ============================================================
+// Telegram Notification Settings (Admin-Only)
+// ============================================================
+
+app.get('/api/notifications/config', auth.requireAuth, (req, res) => {
+  if (!auth.isAdminUser(req.user)) {
+    return res.status(403).json({ error: 'Chỉ admin được cấu hình thông báo hệ thống.' });
+  }
+  res.json({ config: notifyService.getPublicConfig() });
+});
+
+app.put('/api/notifications/config', auth.requireAuth, (req, res) => {
+  if (!auth.isAdminUser(req.user)) {
+    return res.status(403).json({ error: 'Chỉ admin được cấu hình thông báo hệ thống.' });
+  }
+  const updated = notifyService.updateConfig(req.body || {});
+  res.json({ config: updated });
+});
+
+app.post('/api/notifications/test', auth.requireAuth, async (req, res) => {
+  if (!auth.isAdminUser(req.user)) {
+    return res.status(403).json({ error: 'Chỉ admin được gửi thông báo thử.' });
+  }
+  const overrideToken = req.body?.telegramBotToken && !String(req.body.telegramBotToken).includes('...')
+    ? String(req.body.telegramBotToken).trim()
+    : null;
+  const overrideChatId = req.body?.telegramChatId ? String(req.body.telegramChatId).trim() : null;
+  const result = await notifyService.sendTelegramMessage(
+    `✅ <b>MyAI Portal kết nối Telegram thành công!</b>\n👤 User: <code>${req.user.username}</code>\n🕒 ${new Date().toLocaleString('vi-VN')}`,
+    { overrideToken, overrideChatId }
+  );
+  if (!result.sent) {
+    return res.status(400).json({ error: result.error || 'Gửi thử Telegram thất bại.' });
+  }
+  res.json({ ok: true, messageId: result.messageId });
 });
 
 app.post('/api/sync/pull', auth.requireAuth, async (req, res) => {
@@ -720,6 +761,32 @@ app.post('/api/chat/stop', auth.requireAuth, async (req, res) => {
   res.json({ stopped });
 });
 
+app.post('/api/chat/upload', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const { filename, dataBase64, cwd } = req.body || {};
+    if (target.type === 'remote') {
+      const result = await agentHub.callRpc(
+        target.id,
+        'upload_file',
+        { targetDir: cwd || target.agent.defaultCwd || '', filename, dataBase64, isChatAttachment: true },
+        30000
+      );
+      return res.status(201).json(result);
+    }
+    const result = systemService.saveUploadedFile({
+      targetDir: cwd || config.defaultCwd,
+      filename,
+      dataBase64,
+      isChatAttachment: true,
+    });
+    res.status(201).json(result);
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
 app.get('/api/chat/active', auth.requireAuth, (req, res) => {
   const target = resolveTargetAgent(req, res);
   if (!target) return;
@@ -798,6 +865,69 @@ app.get('/api/system/file-preview', auth.requireAuth, async (req, res) => {
       return res.json(data);
     }
     res.json(systemService.readFilePreview(filePath));
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.post('/api/system/file-save', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const { path: filePath, content } = req.body || {};
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(target.id, 'write_file_content', { path: filePath, content }, 20000);
+      return res.json(data);
+    }
+    res.json(systemService.writeFileContent(filePath, content));
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.post('/api/system/file-upload', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const { dir, filename, dataBase64 } = req.body || {};
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(
+        target.id,
+        'upload_file',
+        { targetDir: dir || target.agent.defaultCwd || '', filename, dataBase64, isChatAttachment: false },
+        30000
+      );
+      return res.status(201).json(data);
+    }
+    res.status(201).json(
+      systemService.saveUploadedFile({
+        targetDir: dir || config.defaultCwd,
+        filename,
+        dataBase64,
+        isChatAttachment: false,
+      })
+    );
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.get('/api/system/file-download', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const filePath = String(req.query.path || '');
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(target.id, 'download_file', { path: filePath }, 30000);
+      const buf = Buffer.from(String(data.dataBase64 || ''), 'base64');
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(data.filename || 'file')}"`);
+      return res.send(buf);
+    }
+    const file = systemService.readFileForDownload(filePath);
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(file.filename)}"`);
+    return res.send(file.buffer);
   } catch (err) {
     res.status(err.statusCode || 400).json({ error: err.message });
   }

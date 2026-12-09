@@ -14,9 +14,11 @@ from typing import Any, Dict
 
 import autostart
 from agent_core import (
+    AGENT_VERSION,
     EVENT_LOG_FILE,
     AgentRuntime,
     EventLogger,
+    check_for_updates,
     pair_with_portal,
     save_config,
 )
@@ -80,8 +82,15 @@ HTML_PAGE = """<!DOCTYPE html>
     <div class="row">
       <span id="status-pill" class="pill st-connecting">● Đang kiểm tra...</span>
       <button id="autostart-btn" class="btn btn-secondary" onclick="toggleAutostart()" title="Tự khởi động cùng Windows / macOS / Linux">🚀 Start cùng OS: ...</button>
+      <button id="update-btn" class="btn btn-secondary" onclick="checkUpdate(true)">🔄 Cập nhật</button>
       <button class="btn btn-secondary" onclick="reconnect()">↻ Kết nối lại</button>
       <a class="btn btn-primary" id="open-portal-link" href="https://myai.hotrogiaiphapso.info" target="_blank" style="text-decoration:none;">Mở Web Portal ↗</a>
+    </div>
+  </div>
+  <div id="update-banner" class="card" style="display:none;background:rgba(37,99,235,.07);border-color:rgba(37,99,235,.3);">
+    <div class="top">
+      <div><strong id="update-text">Có phiên bản mới!</strong></div>
+      <a id="update-link" href="#" target="_blank" class="btn btn-primary" style="text-decoration:none;">⬇ Tải bản mới ↗</a>
     </div>
   </div>
 
@@ -144,6 +153,24 @@ async function toggleAutostart(){
     refreshAll();
   }
 }
+async function checkUpdate(force){
+  const btn = document.getElementById('update-btn');
+  if (force) { btn.disabled = true; btn.textContent = 'Đang kiểm tra...'; }
+  try {
+    const r = await fetch('/api/update-check' + (force ? '?force=1' : ''));
+    const u = await r.json();
+    const banner = document.getElementById('update-banner');
+    if (u.hasUpdate) {
+      banner.style.display = 'block';
+      document.getElementById('update-text').textContent = '✨ Đã có bản mới ' + u.latestVersion + ' (hiện tại: ' + u.currentVersion + ')';
+      document.getElementById('update-link').href = u.releaseUrl || '#';
+    } else if (force) {
+      alert(u.error ? ('Không kiểm tra được: ' + u.error) : ('Bạn đang dùng bản mới nhất (' + u.currentVersion + ')!'));
+    }
+  } finally {
+    if (force) { btn.disabled = false; btn.textContent = '🔄 Cập nhật'; }
+  }
+}
 async function refreshAll(){
   try {
     const r = await fetch('/api/status');
@@ -159,7 +186,7 @@ async function refreshAll(){
       abtn.style.color = autostartEnabled ? '#15803d' : '';
       abtn.title = d.autostart.method || '';
     }
-    document.getElementById('sub-info').textContent = (d.agentId || 'Chưa ghép nối') + ' • Active runs: ' + (d.activeRuns || 0);
+    document.getElementById('sub-info').textContent = 'v' + (d.version || '1.2.0') + ' • ' + (d.agentId || 'Chưa ghép nối') + ' • Active runs: ' + (d.activeRuns || 0);
     document.getElementById('log-file-path').textContent = 'File log: ' + (d.logFile || '');
     if (d.config && d.config.portal_url) {
       document.getElementById('open-portal-link').href = d.config.portal_url;
@@ -239,6 +266,7 @@ document.getElementById('pair-form').addEventListener('submit', async (e) => {
   setTimeout(refreshAll, 600);
 });
 refreshAll();
+checkUpdate(false);
 setInterval(refreshAll, 2500);
 </script>
 </body>
@@ -283,9 +311,15 @@ def start_local_ui_server(
                 self.wfile.write(body)
                 return
 
+            if self.path.startswith("/api/update-check"):
+                force = "force=1" in self.path
+                self._send_json(check_for_updates(force=force))
+                return
+
             if self.path.startswith("/api/status"):
                 self._send_json(
                     {
+                        "version": AGENT_VERSION,
                         "status": ws_client.status,
                         "statusDetail": ws_client.status_detail,
                         "agentId": ws_client.agent_id,
