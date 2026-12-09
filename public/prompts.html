@@ -6,13 +6,13 @@
   <meta name="theme-color" content="#ffffff" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="robots" content="noindex, nofollow" />
-  <title>MyAI • Quản lý Tác vụ nhanh (Quick Prompts)</title>
+  <title>MyAI • Tác vụ nhanh &amp; Lịch chạy tự động (Cron)</title>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/pages.css?v=20261209-1" />
+  <link rel="stylesheet" href="/pages.css?v=20261209-2" />
 </head>
 <body data-page="prompts">
   <header class="pg-header">
@@ -34,19 +34,25 @@
       <a class="pg-nav-link" data-nav="files" href="/files">📁 Files</a>
       <a class="pg-nav-link" data-nav="server" href="/server">⚙ Server</a>
       <a class="pg-nav-link" data-nav="agents" href="/agents">🤖 Agents &amp; 🔔</a>
-      <a class="pg-nav-link active" data-nav="prompts" href="/prompts">⚡ Prompts</a>
+      <a class="pg-nav-link active" data-nav="prompts" href="/prompts">⚡ Prompts &amp; ⏰</a>
     </nav>
   </header>
 
   <main class="pg-main">
     <div class="pg-title-row">
       <div>
-        <h1>⚡ Quản lý Tác vụ nhanh (Quick Prompts)</h1>
-        <p class="pg-subtitle">Tạo, chỉnh sửa hoặc chạy ngay các mẫu lệnh thường dùng — tự động đồng bộ lên hotrogiaiphapso.info</p>
+        <h1>⚡ Tác vụ nhanh &amp; ⏰ Lịch chạy AGY tự động</h1>
+        <p class="pg-subtitle">Lưu mẫu lệnh thường dùng hoặc hẹn giờ (Cron / Hằng ngày / Định kỳ) để AGY tự động thực thi trên máy chủ &amp; PC từ xa</p>
       </div>
     </div>
 
-    <div class="pg-grid-2" style="align-items:start;">
+    <div class="sub-tabs" role="tablist">
+      <button type="button" class="sub-tab active" data-ptab="quick">⚡ Tác vụ nhanh (Quick Prompts)</button>
+      <button type="button" class="sub-tab" data-ptab="cron">⏰ Lịch tự động (Scheduled Cron)</button>
+    </div>
+
+    <!-- TAB 1: QUICK PROMPTS -->
+    <div id="ptab-quick" class="pg-grid-2" style="align-items:start;">
       <section class="pg-card">
         <h2 id="prompt-form-heading" class="pg-card-title">+ Thêm tác vụ nhanh mới</h2>
         <form id="prompt-form" class="pg-form">
@@ -75,9 +81,71 @@
         </div>
       </section>
     </div>
+
+    <!-- TAB 2: SCHEDULED AGY CRON -->
+    <div id="ptab-cron" class="pg-grid-2 hidden" style="align-items:start;">
+      <section class="pg-card">
+        <h2 class="pg-card-title">+ Tạo lịch chạy AGY tự động</h2>
+        <form id="cron-form" class="pg-form">
+          <label class="field">
+            <span>Tên lịch định kỳ</span>
+            <input id="cf-name" type="text" required maxlength="100" placeholder="VD: Kiểm tra backup &amp; ổ đĩa mỗi sáng" />
+          </label>
+          <label class="field">
+            <span>Máy thực thi (Agent)</span>
+            <select id="cf-agent" class="pg-select" style="width:100%;"></select>
+          </label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <label class="field">
+              <span>Kiểu chu kỳ</span>
+              <select id="cf-type" class="pg-select" style="width:100%;">
+                <option value="daily">Hằng ngày (HH:MM)</option>
+                <option value="interval">Định kỳ mỗi N phút</option>
+                <option value="cron">Biểu thức Cron (5 trường)</option>
+              </select>
+            </label>
+            <label id="cf-daily-wrap" class="field">
+              <span>Giờ chạy (24h)</span>
+              <input id="cf-daily" type="time" value="07:00" />
+            </label>
+            <label id="cf-interval-wrap" class="field hidden">
+              <span>Số phút / lần (&ge; 5)</span>
+              <input id="cf-interval" type="number" min="5" max="10080" value="60" />
+            </label>
+            <label id="cf-cron-wrap" class="field hidden">
+              <span>Cron (phút giờ ngày tháng thứ)</span>
+              <input id="cf-cron" type="text" value="0 7 * * *" placeholder="0 7 * * *" />
+            </label>
+          </div>
+          <label class="field">
+            <span>Thư mục làm việc CWD (để trống = mặc định của máy)</span>
+            <input id="cf-cwd" type="text" placeholder="/home/sokoda hoặc C:\Projects" />
+          </label>
+          <label class="field">
+            <span>Nội dung Prompt giao cho AGY</span>
+            <textarea id="cf-prompt" rows="4" required maxlength="4000" placeholder="VD: Kiểm tra dung lượng ổ đĩa, tiến trình lỗi và tóm tắt ngắn gọn..."></textarea>
+          </label>
+          <label class="check-row">
+            <input id="cf-notify" type="checkbox" checked />
+            <span>Gửi Push Event / Webhook thông báo khi chạy xong</span>
+          </label>
+          <button type="submit" class="btn btn-primary btn-sm">⏰ Tạo lịch tự động</button>
+        </form>
+      </section>
+
+      <section class="pg-card">
+        <div class="pg-card-head">
+          <h2 id="cron-count-title" class="pg-card-title">Lịch đang cấu hình</h2>
+          <button id="btn-ref-cron" type="button" class="btn btn-secondary btn-xs">↻ Tải lại</button>
+        </div>
+        <div id="cron-list" class="item-list">
+          <div class="muted">Đang tải...</div>
+        </div>
+      </section>
+    </div>
   </main>
 
   <div id="pg-toasts" class="pg-toasts"></div>
-  <script src="/pages.js?v=20261209-1"></script>
+  <script src="/pages.js?v=20261209-2"></script>
 </body>
 </html>

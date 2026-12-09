@@ -14,7 +14,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link id="hljs-theme" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github.min.css" />
-  <link rel="stylesheet" href="/files.css?v=20261209-1" />
+  <link rel="stylesheet" href="/files.css?v=20261209-2" />
 </head>
 <body>
   <div id="fm-app" class="fm-app">
@@ -35,10 +35,12 @@
       <div class="fm-topbar-actions">
         <button id="btn-new-folder" type="button" class="fm-btn fm-btn-secondary fm-btn-sm fm-desktop-only" title="Tạo thư mục mới">📁+ Thư mục</button>
         <button id="btn-new-file" type="button" class="fm-btn fm-btn-secondary fm-btn-sm fm-desktop-only" title="Tạo file mới">📄+ File</button>
-        <button id="btn-upload" type="button" class="fm-btn fm-btn-primary fm-btn-sm fm-desktop-only" title="Upload file lên thư mục hiện tại">⬆ Upload</button>
+        <button id="btn-upload" type="button" class="fm-btn fm-btn-primary fm-btn-sm fm-desktop-only" title="Upload file lớn theo chunk (tối đa 512MB)">⬆ Upload</button>
+        <button id="btn-zip-dir" type="button" class="fm-btn fm-btn-secondary fm-btn-sm fm-desktop-only" title="Nén và tải thư mục hiện tại về dạng .zip">📦 Tải ZIP</button>
+        <button id="btn-git-panel" type="button" class="fm-btn fm-btn-secondary fm-btn-sm" title="Xem Git Status, Diff, Commit/Push &amp; Hoàn tác">🌿 Git</button>
         <button id="btn-chat-cwd" type="button" class="fm-btn fm-btn-secondary fm-btn-sm fm-desktop-only" title="Mở Chat AGY với thư mục này làm CWD">💬 Chat tại đây</button>
         <button id="btn-toggle-shell" type="button" class="fm-icon-btn" title="Quick Shell tại thư mục hiện tại">&gt;_</button>
-        <button id="btn-mobile-add" type="button" class="fm-icon-btn fm-icon-btn-primary fm-mobile-only" title="Thêm mới / Upload">＋</button>
+        <button id="btn-mobile-add" type="button" class="fm-icon-btn fm-icon-btn-primary fm-mobile-only" title="Thêm mới / Upload / ZIP">＋</button>
         <button id="btn-theme" type="button" class="fm-icon-btn" title="Đổi giao diện Sáng / Tối">🌙</button>
       </div>
       <input id="fm-upload-input" type="file" multiple class="hidden" />
@@ -247,12 +249,45 @@
       </div>
     </div>
 
+    <!-- GIT STATUS & DIFF MODAL -->
+    <div id="fm-git-modal" class="fm-git-modal hidden">
+      <div id="fm-git-backdrop" class="fm-sheet-backdrop"></div>
+      <div class="fm-git-dialog">
+        <div class="fm-git-header">
+          <div>
+            <strong>🌿 Git Changes</strong>
+            <span id="fm-git-branch" class="fm-badge" style="margin-left:8px;">—</span>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button id="btn-git-refresh" type="button" class="fm-btn fm-btn-ghost fm-btn-xs">↻ Tải lại</button>
+            <button id="btn-git-close" type="button" class="fm-icon-btn fm-icon-btn-sm">✕</button>
+          </div>
+        </div>
+        <div class="fm-git-body">
+          <div class="fm-git-left">
+            <div id="fm-git-files" class="fm-git-files"></div>
+            <div class="fm-git-commit-box">
+              <input id="fm-git-msg" type="text" placeholder="Nhập commit message..." autocomplete="off" />
+              <div style="display:flex;gap:6px;margin-top:8px;">
+                <button id="btn-git-commit" type="button" class="fm-btn fm-btn-secondary fm-btn-xs" style="flex:1;">✓ Commit</button>
+                <button id="btn-git-push" type="button" class="fm-btn fm-btn-primary fm-btn-xs" style="flex:1.2;">🚀 Commit &amp; Push</button>
+              </div>
+            </div>
+          </div>
+          <div class="fm-git-right">
+            <div id="fm-git-diff-title" class="fm-git-diff-title">Chọn một file bên trái để xem Git Diff</div>
+            <div id="fm-git-diff" class="fm-git-diff"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div id="fm-toasts" class="fm-toasts"></div>
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/marked@14.1.2/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.7/dist/purify.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/common.min.js"></script>
-  <script src="/files.js?v=20261209-1"></script>
+  <script src="/files.js?v=20261209-2"></script>
 </body>
 </html>

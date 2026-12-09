@@ -18,6 +18,7 @@ const ALLOWED_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const activeRuns = new Map();
 // Recently finished runs kept briefly (90s) so clients re-attaching right as a turn ends still receive final events
 const recentRuns = new Map();
+const localRunFinishedHooks = new Set();
 const MAX_BUFFERED_EVENTS = 8000;
 const RECENT_RUN_TTL_MS = 90 * 1000;
 
@@ -889,6 +890,21 @@ function startChatRun(options) {
     emitRunEvent(runState, 'done', donePayload);
     runState.subscribers.clear();
 
+    for (const hook of localRunFinishedHooks) {
+      try {
+        hook({
+          agentId: 'local',
+          runId,
+          conversationId: runState.conversationId,
+          aborted: Boolean(donePayload.aborted),
+          exitCode: donePayload.exitCode ?? 0,
+          finalResponse: runState.finalResponse || '',
+        });
+      } catch {
+        // ignore
+      }
+    }
+
     // Send Telegram notification if enabled (best-effort, non-blocking)
     const durationSec = (Date.now() - new Date(runState.startedAt).getTime()) / 1000;
     notifyService.notifyRunFinished({
@@ -998,6 +1014,10 @@ function startChatRun(options) {
   return runState;
 }
 
+function onLocalRunFinished(fn) {
+  localRunFinishedHooks.add(fn);
+}
+
 module.exports = {
   getModels,
   getUsage,
@@ -1011,4 +1031,5 @@ module.exports = {
   stopRunById,
   stopConversationRun,
   listActiveRuns,
+  onLocalRunFinished,
 };

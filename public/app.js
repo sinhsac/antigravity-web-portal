@@ -36,6 +36,13 @@
     currentFileDir: '',
     currentPreviewFile: null,
     pendingFiles: [],
+    queuedPrompts: [],
+    termMode: 'pty',
+    ptySessionId: null,
+    ptyAgentId: null,
+    ptyAbort: null,
+    xterm: null,
+    xtermFit: null,
   };
 
   // DOM helpers
@@ -118,6 +125,10 @@
 
     terminalDrawer: $('terminal-drawer'),
     terminalCwdLabel: $('terminal-cwd-label'),
+    xtermContainer: $('xterm-container'),
+    btnTermModePty: $('btn-term-mode-pty'),
+    btnTermModeCmd: $('btn-term-mode-cmd'),
+    btnPtyReconnect: $('btn-pty-reconnect'),
     terminalOutput: $('terminal-output'),
     terminalForm: $('terminal-form'),
     terminalInput: $('terminal-input'),
@@ -125,6 +136,7 @@
     btnClearTerminal: $('btn-clear-terminal'),
     btnCloseTerminal: $('btn-close-terminal'),
 
+    promptQueueBar: $('prompt-queue-bar'),
     streamStatusBar: $('stream-status-bar'),
     streamStatusText: $('stream-status-text'),
     streamTimer: $('stream-timer'),
@@ -774,6 +786,7 @@
       if (prevIds !== nextIds || (prevCount > 0 && state.activeRuns.length === 0)) {
         await loadConversations();
       }
+      await refreshPromptQueue();
     } catch {
       // ignore transient network glitches
     }
@@ -925,6 +938,7 @@
     els.messagesList.classList.add('hidden');
     els.welcomeScreen.classList.remove('hidden');
     renderConversationList();
+    refreshPromptQueue();
     els.promptInput.focus();
   }
 
@@ -1748,8 +1762,16 @@
 
   function setStreamingUi(active, statusText = '', startedAtIso = null) {
     state.isStreaming = active;
-    els.btnSend.disabled = active;
-    els.btnSend.classList.toggle('hidden', active);
+    els.btnSend.disabled = false;
+    els.btnSend.classList.remove('hidden');
+    els.btnSend.classList.toggle('is-queue-mode', active);
+    els.btnSend.textContent = active ? '⏳' : '↑';
+    els.btnSend.title = active
+      ? 'Xếp vào hàng đợi — tự động chạy tiếp ngay khi lượt hiện tại xong'
+      : 'Gửi';
+    els.promptInput.placeholder = active
+      ? 'AGY đang chạy... Nhập tiếp để xếp vào hàng đợi (⏳)'
+      : 'Nhắn cho AGY... (gõ /sh <lệnh> hoặc dán ảnh)';
     els.btnStop.classList.toggle('hidden', !active);
     els.streamStatusBar.classList.toggle('hidden', !active);
 
@@ -2118,14 +2140,23 @@
         liveBadge.style.color = 'var(--red)';
       }
     } finally {
-      if (!state.detachedByNav) {
+      const wasDetached = state.detachedByNav;
+      if (!wasDetached) {
         setStreamingUi(false);
         scrollToBottom();
       }
-      setTimeout(() => {
-        loadConversations();
-        pollActiveRuns();
-      }, 450);
+      setTimeout(async () => {
+        await loadConversations();
+        await pollActiveRuns();
+        await refreshPromptQueue();
+        // If a queued follow-up prompt just auto-started on this conversation, attach to it live!
+        if (!wasDetached && !state.isStreaming && state.currentConvId) {
+          const nextRun = (state.activeRuns || []).find((r) => r.conversationId === state.currentConvId);
+          if (nextRun) {
+            attachToRun(nextRun);
+          }
+        }
+      }, 650);
     }
   }
 
@@ -2177,8 +2208,8 @@
 
   function addPendingFiles(fileList) {
     for (const f of Array.from(fileList || [])) {
-      if (f.size > 15 * 1024 * 1024) {
-        showToast(`File "${f.name}" lớn hơn 15MB, bỏ qua.`, 'error');
+      if (f.size > 128 * 1024 * 1024) {
+        showToast(`File "${f.name}" lớn hơn 128MB, bỏ qua.`, 'error');
         continue;
       }
       if (state.pendingFiles.length >= 6) {
@@ -2190,22 +2221,98 @@
     renderPendingAttachments();
   }
 
+  function readBlobRawBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const s = String(reader.result || '');
+        const idx = s.indexOf(',');
+        resolve(idx >= 0 ? s.slice(idx + 1) : s);
+      };
+      reader.onerror = () => reject(new Error('Không đọc được dữ liệu file.'));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function uploadChatAttachmentSmart(file, cwd) {
+    if (file.size <= 2 * 1024 * 1024) {
+      const dataBase64 = await readFileAsBase64(file);
+      return apiFetch('/api/chat/upload', {
+        method: 'POST',
+        body: { filename: file.name, dataBase64, cwd },
+      });
+    }
+    const CHUNK = 1024 * 1024;
+    const totalChunks = Math.ceil(file.size / CHUNK);
+    const uploadId = `chatup-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+    let lastRes = null;
+    for (let i = 0; i < totalChunks; i++) {
+      const slice = file.slice(i * CHUNK, Math.min(file.size, (i + 1) * CHUNK));
+      const dataBase64 = await readBlobRawBase64(slice);
+      lastRes = await apiFetch('/api/system/file-upload-chunk', {
+        method: 'POST',
+        body: {
+          uploadId,
+          dir: cwd,
+          filename: file.name,
+          chunkIndex: i,
+          totalChunks,
+          dataBase64,
+          isChatAttachment: true,
+        },
+      });
+    }
+    return lastRes;
+  }
+
+  async function refreshPromptQueue() {
+    if (!state.token || !els.promptQueueBar) return;
+    try {
+      const cid = state.currentConvId || '';
+      const data = await apiFetch(
+        `/api/chat/queue?agentId=${encodeURIComponent(state.currentAgentId || '')}&conversationId=${encodeURIComponent(cid)}`
+      );
+      state.queuedPrompts = data.items || [];
+      renderPromptQueueBar();
+    } catch {
+      // ignore
+    }
+  }
+
+  function renderPromptQueueBar() {
+    if (!els.promptQueueBar) return;
+    const items = state.queuedPrompts || [];
+    if (!items.length) {
+      els.promptQueueBar.classList.add('hidden');
+      els.promptQueueBar.innerHTML = '';
+      return;
+    }
+    els.promptQueueBar.classList.remove('hidden');
+    els.promptQueueBar.innerHTML = `<div style="font-weight:700;color:var(--accent);">⏳ Hàng đợi tiếp theo (${items.length}):</div>`;
+    items.forEach((it, idx) => {
+      const row = document.createElement('div');
+      row.className = 'queue-row';
+      row.innerHTML = `
+        <span class="queue-text">${idx + 1}. ${escapeHtml(it.prompt)}</span>
+        <button type="button" class="btn btn-ghost btn-xs" title="Xóa khỏi hàng đợi">✕</button>
+      `;
+      row.querySelector('button').addEventListener('click', async () => {
+        try {
+          await apiFetch(`/api/chat/queue/${encodeURIComponent(it.id)}`, { method: 'DELETE' });
+          await refreshPromptQueue();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+      els.promptQueueBar.appendChild(row);
+    });
+  }
+
   async function sendPrompt() {
     let prompt = els.promptInput.value.trim();
-    if ((!prompt && !state.pendingFiles.length) || state.isStreaming) return;
+    if (!prompt && !state.pendingFiles.length) return;
 
-    // Built-in /sh instant shell shortcut
-    if (prompt.startsWith('/sh ')) {
-      const cmd = prompt.slice(4).trim();
-      if (cmd) {
-        els.promptInput.value = '';
-        autoResizeTextarea();
-        await runInlineShell(cmd);
-        return;
-      }
-    }
-
-    // Upload any attached images/files to the selected agent first
+    // Upload any attached images/files to the selected agent first (works both for immediate send & queue!)
     if (state.pendingFiles.length > 0) {
       const filesToUpload = state.pendingFiles.slice();
       els.btnSend.disabled = true;
@@ -2213,15 +2320,7 @@
       const uploadedPaths = [];
       try {
         for (const file of filesToUpload) {
-          const dataBase64 = await readFileAsBase64(file);
-          const up = await apiFetch('/api/chat/upload', {
-            method: 'POST',
-            body: {
-              filename: file.name,
-              dataBase64,
-              cwd: els.selectCwd.value,
-            },
-          });
+          const up = await uploadChatAttachmentSmart(file, els.selectCwd.value);
           uploadedPaths.push(up.path);
         }
         state.pendingFiles = [];
@@ -2231,6 +2330,44 @@
       } catch (err) {
         els.btnSend.disabled = false;
         showToast('Lỗi upload file đính kèm: ' + err.message, 'error');
+        return;
+      } finally {
+        els.btnSend.disabled = false;
+      }
+    }
+
+    // If AGY is currently busy streaming on this screen, enqueue the follow-up prompt!
+    if (state.isStreaming) {
+      try {
+        await apiFetch('/api/chat/queue', {
+          method: 'POST',
+          body: {
+            prompt,
+            conversationId: state.currentConvId || '',
+            runId: state.activeRunId || '',
+            model: els.selectModel.value,
+            mode: els.selectMode.value,
+            effort: els.selectEffort.value,
+            cwd: els.selectCwd.value,
+          },
+        });
+        els.promptInput.value = '';
+        autoResizeTextarea();
+        await refreshPromptQueue();
+        showToast('⏳ Đã xếp vào hàng đợi — sẽ tự chạy tiếp ngay khi lượt hiện tại hoàn tất!', 'success');
+      } catch (err) {
+        showToast('Không xếp được vào hàng đợi: ' + err.message, 'error');
+      }
+      return;
+    }
+
+    // Built-in /sh instant shell shortcut
+    if (prompt.startsWith('/sh ')) {
+      const cmd = prompt.slice(4).trim();
+      if (cmd) {
+        els.promptInput.value = '';
+        autoResizeTextarea();
+        await runInlineShell(cmd);
         return;
       }
     }
@@ -2332,15 +2469,201 @@
     }
   }
 
+  // ============================================================
+  // Interactive Live PTY Terminal (xterm.js) + Quick Command Mode
+  // ============================================================
+
+  function encodeStrToBase64(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  function decodeBase64ToBytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function ensureXtermInitialized() {
+    if (state.xterm || !window.Terminal || !els.xtermContainer) return state.xterm;
+    const term = new window.Terminal({
+      cursorBlink: true,
+      fontSize: 13,
+      fontFamily: "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace",
+      theme: {
+        background: '#0d1117',
+        foreground: '#e6edf7',
+        cursor: '#4f8cff',
+      },
+      scrollback: 3000,
+    });
+    if (window.FitAddon?.FitAddon) {
+      const fit = new window.FitAddon.FitAddon();
+      term.loadAddon(fit);
+      state.xtermFit = fit;
+    }
+    term.open(els.xtermContainer);
+    state.xtermFit?.fit();
+
+    term.onData((data) => {
+      if (!state.ptySessionId) return;
+      apiFetch('/api/terminal/input', {
+        method: 'POST',
+        headers: state.ptyAgentId ? { 'X-Agent-Id': state.ptyAgentId } : {},
+        body: { sessionId: state.ptySessionId, dataBase64: encodeStrToBase64(data) },
+      }).catch(() => {});
+    });
+
+    window.addEventListener('resize', () => {
+      if (!els.terminalDrawer.classList.contains('hidden') && state.termMode === 'pty' && state.xtermFit) {
+        state.xtermFit.fit();
+        if (state.ptySessionId) {
+          apiFetch('/api/terminal/resize', {
+            method: 'POST',
+            headers: state.ptyAgentId ? { 'X-Agent-Id': state.ptyAgentId } : {},
+            body: { sessionId: state.ptySessionId, cols: term.cols, rows: term.rows },
+          }).catch(() => {});
+        }
+      }
+    });
+
+    state.xterm = term;
+    return term;
+  }
+
+  async function closeActivePty() {
+    const sid = state.ptySessionId;
+    const aid = state.ptyAgentId;
+    state.ptySessionId = null;
+    state.ptyAbort?.abort();
+    state.ptyAbort = null;
+    if (sid) {
+      await apiFetch('/api/terminal/close', {
+        method: 'POST',
+        headers: aid ? { 'X-Agent-Id': aid } : {},
+        body: { sessionId: sid },
+      }).catch(() => {});
+    }
+  }
+
+  async function startLivePtySession() {
+    const term = ensureXtermInitialized();
+    if (!term) {
+      setTerminalMode('cmd');
+      return;
+    }
+    await closeActivePty();
+    term.clear();
+    state.xtermFit?.fit();
+
+    const targetAgent = state.currentAgentId || 'local';
+    const cwd = els.selectCwd.value || '';
+    term.writeln(`\x1b[36m● Đang mở phiên Live PTY trên ${targetAgent} (${cwd || '~'})...\x1b[0m`);
+
+    try {
+      const opened = await apiFetch('/api/terminal/open', {
+        method: 'POST',
+        body: { cwd, cols: term.cols || 100, rows: term.rows || 26 },
+      });
+      const sid = opened.sessionId;
+      state.ptySessionId = sid;
+      state.ptyAgentId = targetAgent;
+      els.terminalCwdLabel.textContent = opened.cwd || cwd;
+      term.focus();
+
+      const ctrl = new AbortController();
+      state.ptyAbort = ctrl;
+      const headers = { Authorization: `Bearer ${state.token}` };
+      if (targetAgent) headers['X-Agent-Id'] = targetAgent;
+      const resp = await fetch(`/api/terminal/stream?sessionId=${encodeURIComponent(sid)}`, {
+        headers,
+        signal: ctrl.signal,
+      });
+      if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
+
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder('utf-8');
+      let buf = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let sep;
+        while ((sep = buf.indexOf('\n\n')) !== -1) {
+          const blk = buf.slice(0, sep);
+          buf = buf.slice(sep + 2);
+          let ev = 'message';
+          const dLines = [];
+          for (const l of blk.split('\n')) {
+            if (l.startsWith('event:')) ev = l.slice(6).trim();
+            else if (l.startsWith('data:')) dLines.push(l.slice(5).trim());
+          }
+          if (!dLines.length) continue;
+          try {
+            const payload = JSON.parse(dLines.join('\n'));
+            if (ev === 'output' && payload.dataBase64) {
+              term.write(decodeBase64ToBytes(payload.dataBase64));
+            } else if (ev === 'exit') {
+              term.writeln(`\r\n\x1b[33m[Phiên PTY kết thúc — exit ${payload.exitCode ?? 0}]\x1b[0m`);
+              state.ptySessionId = null;
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        term.writeln(`\r\n\x1b[31mLỗi mở Live PTY: ${err.message}\x1b[0m`);
+      }
+    }
+  }
+
+  function setTerminalMode(mode) {
+    state.termMode = mode === 'cmd' ? 'cmd' : 'pty';
+    els.btnTermModePty?.classList.toggle('active', state.termMode === 'pty');
+    els.btnTermModeCmd?.classList.toggle('active', state.termMode === 'cmd');
+    els.btnPtyReconnect?.classList.toggle('hidden', state.termMode !== 'pty');
+    document.querySelectorAll('.term-quick-chip').forEach((c) => c.classList.toggle('hidden', state.termMode !== 'cmd'));
+    els.xtermContainer?.classList.toggle('hidden', state.termMode !== 'pty');
+    els.terminalOutput?.classList.toggle('hidden', state.termMode !== 'cmd');
+    els.terminalForm?.classList.toggle('hidden', state.termMode !== 'cmd');
+
+    if (state.termMode === 'pty') {
+      setTimeout(() => {
+        if (!state.ptySessionId || state.ptyAgentId !== (state.currentAgentId || 'local')) {
+          startLivePtySession();
+        } else {
+          state.xtermFit?.fit();
+          state.xterm?.focus();
+        }
+      }, 40);
+    } else {
+      els.terminalInput?.focus();
+    }
+  }
+
+  els.btnTermModePty?.addEventListener('click', () => setTerminalMode('pty'));
+  els.btnTermModeCmd?.addEventListener('click', () => setTerminalMode('cmd'));
+  els.btnPtyReconnect?.addEventListener('click', () => startLivePtySession());
+
   els.btnToggleTerminal.addEventListener('click', () => {
     els.terminalDrawer.classList.toggle('hidden');
     if (!els.terminalDrawer.classList.contains('hidden')) {
       els.terminalCwdLabel.textContent = els.selectCwd.value;
-      els.terminalInput.focus();
+      setTerminalMode(state.termMode);
     }
   });
-  els.btnCloseTerminal.addEventListener('click', () => els.terminalDrawer.classList.add('hidden'));
-  els.btnClearTerminal.addEventListener('click', () => (els.terminalOutput.innerHTML = ''));
+  els.btnCloseTerminal.addEventListener('click', () => {
+    els.terminalDrawer.classList.add('hidden');
+  });
+  els.btnClearTerminal.addEventListener('click', () => {
+    if (state.termMode === 'pty') state.xterm?.clear();
+    else els.terminalOutput.innerHTML = '';
+  });
 
   els.terminalForm.addEventListener('submit', (e) => {
     e.preventDefault();

@@ -29,10 +29,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+import agent_ext
+
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 
-AGENT_VERSION = "1.2.1"
+AGENT_VERSION = "1.3.0"
 GITHUB_RELEASES_API = "https://api.github.com/repos/sinhsac/antigravity-web-portal/releases/latest"
 GITHUB_RELEASES_PAGE = "https://github.com/sinhsac/antigravity-web-portal/releases/latest"
 
@@ -143,8 +145,18 @@ class EventLogger:
             return list(self._entries)[: max(1, min(int(limit or 120), 500))]
 
 
+def _ensure_secure_app_dir() -> None:
+    APP_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not IS_WINDOWS:
+        try:
+            os.chmod(APP_DIR, 0o700)
+        except Exception:
+            pass
+
+
 def load_config() -> Dict[str, Any]:
-    APP_DIR.mkdir(parents=True, exist_ok=True)
+    _ensure_secure_app_dir()
+    agent_ext.cleanup_old_win_exe()
     defaults = {
         "server_url": "wss://myai.hotrogiaiphapso.info/agent/ws",
         "portal_url": "https://myai.hotrogiaiphapso.info",
@@ -158,6 +170,11 @@ def load_config() -> Dict[str, Any]:
     }
     if not CONFIG_FILE.exists():
         return defaults
+    if not IS_WINDOWS:
+        try:
+            os.chmod(CONFIG_FILE, 0o600)
+        except Exception:
+            pass
     try:
         data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
         if isinstance(data, dict):
@@ -168,7 +185,7 @@ def load_config() -> Dict[str, Any]:
 
 
 def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
-    APP_DIR.mkdir(parents=True, exist_ok=True)
+    _ensure_secure_app_dir()
     tmp = CONFIG_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
     try:
@@ -176,6 +193,11 @@ def save_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     except Exception:
         pass
     tmp.replace(CONFIG_FILE)
+    if not IS_WINDOWS:
+        try:
+            os.chmod(CONFIG_FILE, 0o600)
+        except Exception:
+            pass
     return cfg
 
 
@@ -272,6 +294,11 @@ class AgentRuntime:
         self._recent_runs: Dict[str, Dict[str, Any]] = {}
         self._models_cache: Dict[str, Any] = {"data": None, "expires": 0.0}
         self._run_event_sink: Optional[Callable[[str, int, str, Dict[str, Any]], None]] = None
+        self.transfer_mgr = agent_ext.ChunkedTransferManager(APP_DIR, events)
+        self.pty_mgr = agent_ext.PtySessionManager(events)
+
+    def set_pty_event_sink(self, sink: Callable[[str, str, Dict[str, Any]], None]) -> None:
+        self.pty_mgr.set_event_sink(sink)
 
     def set_run_event_sink(self, sink: Callable[[str, int, str, Dict[str, Any]], None]) -> None:
         self._run_event_sink = sink
@@ -1201,6 +1228,75 @@ class AgentRuntime:
                 if is_dir and depth < 6 and entry.name not in skip:
                     queue.append((entry, depth + 1))
         return {"root": str(base), "query": q, "results": results, "truncated": len(results) >= 150 or scanned >= 600}
+
+    # --- Extended v1.3.0 Capabilities ---
+
+    def self_update(self, force: bool = False) -> Dict[str, Any]:
+        return agent_ext.perform_self_update(
+            current_version=AGENT_VERSION,
+            releases_api_url=GITHUB_RELEASES_API,
+            events=self.events,
+            parse_semver_fn=_parse_semver,
+            force=force,
+        )
+
+    def upload_file_chunk(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return self.transfer_mgr.upload_chunk(
+            upload_id=str(params.get("uploadId") or ""),
+            target_dir=str(params.get("targetDir") or ""),
+            filename=str(params.get("filename") or "upload.bin"),
+            chunk_index=int(params.get("chunkIndex") or 0),
+            total_chunks=int(params.get("totalChunks") or 1),
+            data_base64=str(params.get("dataBase64") or ""),
+            default_cwd=str(self.config.get("default_cwd") or Path.home()),
+            is_chat_attachment=bool(params.get("isChatAttachment")),
+        )
+
+    def read_file_chunk(self, file_path: str, offset: int = 0, length: int = 1048576) -> Dict[str, Any]:
+        return self.transfer_mgr.read_chunk(file_path, offset=offset, length=length)
+
+    def create_folder_zip(self, dir_path: str) -> Dict[str, Any]:
+        return self.transfer_mgr.create_folder_zip(dir_path)
+
+    def cleanup_temp_file(self, temp_path: str) -> Dict[str, Any]:
+        return self.transfer_mgr.cleanup_temp(temp_path)
+
+    def git_status(self, cwd: str = "") -> Dict[str, Any]:
+        return agent_ext.git_status(cwd or str(self.config.get("default_cwd") or Path.home()))
+
+    def git_diff(self, cwd: str = "", file_path: str = "") -> Dict[str, Any]:
+        return agent_ext.git_diff(cwd or str(self.config.get("default_cwd") or Path.home()), file_path)
+
+    def git_commit(self, cwd: str, message: str, files: Optional[List[str]] = None, push: bool = False) -> Dict[str, Any]:
+        res = agent_ext.git_commit(cwd or str(self.config.get("default_cwd") or Path.home()), message, files=files, push=push)
+        self.events.log("info", "git_commit", f"Git commit{' + push' if push else ''}: {message[:70]}")
+        return res
+
+    def git_discard(self, cwd: str, file_path: str) -> Dict[str, Any]:
+        res = agent_ext.git_discard(cwd or str(self.config.get("default_cwd") or Path.home()), file_path)
+        self.events.log("warn", "git_discard", f"Hoàn tác thay đổi file: {file_path}")
+        return res
+
+    def pty_open(self, session_id: str, cwd: str = "", cols: int = 100, rows: int = 28) -> Dict[str, Any]:
+        return self.pty_mgr.open_session(session_id, cwd or str(self.config.get("default_cwd") or Path.home()), cols=cols, rows=rows)
+
+    def pty_write(self, session_id: str, data_base64: str) -> Dict[str, Any]:
+        return self.pty_mgr.write_input(session_id, data_base64)
+
+    def pty_resize(self, session_id: str, cols: int, rows: int) -> Dict[str, Any]:
+        return self.pty_mgr.resize_session(session_id, cols, rows)
+
+    def pty_close(self, session_id: str) -> Dict[str, Any]:
+        return self.pty_mgr.close_session(session_id)
+
+    def proxy_local_http(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        return agent_ext.proxy_local_http(
+            port=int(params.get("port") or 0),
+            method=str(params.get("method") or "GET"),
+            path_with_query=str(params.get("path") or "/"),
+            headers=params.get("headers") if isinstance(params.get("headers"), dict) else {},
+            body_base64=str(params.get("bodyBase64") or ""),
+        )
 
 
 def _parse_semver(tag: str) -> tuple:

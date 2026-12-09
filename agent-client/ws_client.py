@@ -18,7 +18,7 @@ from typing import Any, Callable, Dict, Optional
 
 import websockets
 
-from agent_core import AgentRuntime, EventLogger
+from agent_core import AGENT_VERSION, AgentRuntime, EventLogger, check_for_updates
 
 
 class AgentWebSocketClient:
@@ -44,6 +44,7 @@ class AgentWebSocketClient:
         self._thread: Optional[threading.Thread] = None
 
         self.runtime.set_run_event_sink(self._push_run_event_threadsafe)
+        self.runtime.set_pty_event_sink(self._push_pty_event_threadsafe)
 
     def _set_status(self, status: str, detail: str) -> None:
         self.status = status
@@ -94,6 +95,15 @@ class AgentWebSocketClient:
             # Event is safely buffered in runtime.events and will auto-replay upon reconnect!
             return
         frame = {"type": "run_event", "runId": run_id, "seq": seq, "event": event_name, "payload": payload}
+        try:
+            asyncio.run_coroutine_threadsafe(self._safe_send(frame), self._loop)
+        except Exception:
+            pass
+
+    def _push_pty_event_threadsafe(self, session_id: str, event_name: str, payload: Dict[str, Any]) -> None:
+        if not self._loop or not self._ws:
+            return
+        frame = {"type": "pty_event", "sessionId": session_id, "event": event_name, "payload": payload}
         try:
             asyncio.run_coroutine_threadsafe(self._safe_send(frame), self._loop)
         except Exception:
@@ -178,6 +188,7 @@ class AgentWebSocketClient:
             "osRelease": platform.release(),
             "user": os.environ.get("USER") or os.environ.get("USERNAME") or "user",
             "defaultCwd": cfg.get("default_cwd") or "",
+            "agentVersion": AGENT_VERSION,
             "agyVersion": await asyncio.to_thread(self.runtime.get_agy_version),
             "activeRuns": [
                 {
@@ -340,4 +351,52 @@ class AgentWebSocketClient:
             return rt.search_files(str(params.get("dir") or ""), str(params.get("q") or ""))
         if method == "get_event_logs":
             return {"events": self.events.get_recent(int(params.get("limit") or 120))}
+        if method == "check_update":
+            return check_for_updates(force=bool(params.get("force")))
+        if method == "self_update":
+            return rt.self_update(force=bool(params.get("force")))
+        if method == "upload_file_chunk":
+            return rt.upload_file_chunk(params)
+        if method == "read_file_chunk":
+            return rt.read_file_chunk(
+                str(params.get("path") or ""),
+                offset=int(params.get("offset") or 0),
+                length=int(params.get("length") or 1048576),
+            )
+        if method == "create_folder_zip":
+            return rt.create_folder_zip(str(params.get("path") or ""))
+        if method == "cleanup_temp_file":
+            return rt.cleanup_temp_file(str(params.get("path") or ""))
+        if method == "git_status":
+            return rt.git_status(str(params.get("cwd") or ""))
+        if method == "git_diff":
+            return rt.git_diff(str(params.get("cwd") or ""), str(params.get("path") or ""))
+        if method == "git_commit":
+            return rt.git_commit(
+                str(params.get("cwd") or ""),
+                str(params.get("message") or ""),
+                files=params.get("files") if isinstance(params.get("files"), list) else None,
+                push=bool(params.get("push")),
+            )
+        if method == "git_discard":
+            return rt.git_discard(str(params.get("cwd") or ""), str(params.get("path") or ""))
+        if method == "pty_open":
+            return rt.pty_open(
+                str(params.get("sessionId") or ""),
+                str(params.get("cwd") or ""),
+                cols=int(params.get("cols") or 100),
+                rows=int(params.get("rows") or 28),
+            )
+        if method == "pty_write":
+            return rt.pty_write(str(params.get("sessionId") or ""), str(params.get("dataBase64") or ""))
+        if method == "pty_resize":
+            return rt.pty_resize(
+                str(params.get("sessionId") or ""),
+                cols=int(params.get("cols") or 100),
+                rows=int(params.get("rows") or 28),
+            )
+        if method == "pty_close":
+            return rt.pty_close(str(params.get("sessionId") or ""))
+        if method == "proxy_http":
+            return rt.proxy_local_http(params)
         raise ValueError(f"Unsupported RPC method: {method}")

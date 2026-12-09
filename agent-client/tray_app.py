@@ -205,8 +205,12 @@ def main() -> None:
             def run_chk() -> None:
                 u = check_for_updates(force=True)
                 if u.get("hasUpdate"):
-                    events.log("info", "update_available", f"Có bản mới {u['latestVersion']} — mở trang tải Release...")
-                    webbrowser.open(u.get("releaseUrl") or "https://github.com/sinhsac/antigravity-web-portal/releases/latest")
+                    events.log("info", "update_available", f"Phát hiện bản mới {u['latestVersion']} — bắt đầu tự động cập nhật...")
+                    try:
+                        runtime.self_update(force=False)
+                    except Exception as e:
+                        events.log("warn", "self_update_fallback", f"Không thể tự cập nhật trực tiếp ({e}), mở trang Release...")
+                        webbrowser.open(u.get("releaseUrl") or "https://github.com/sinhsac/antigravity-web-portal/releases/latest")
                 else:
                     events.log("info", "update_check", f"Đang dùng bản mới nhất (v{AGENT_VERSION}).")
                     webbrowser.open(ui_url)

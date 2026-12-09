@@ -142,8 +142,9 @@ function updateKeyAgentInfo(keyId, agentInfo) {
     hostname: agentInfo.hostname,
     platform: agentInfo.platform,
     arch: agentInfo.arch,
-    user: agentInfo.user,
+    user: agentInfo.user || agentInfo.osUser || '',
     defaultCwd: agentInfo.defaultCwd,
+    agentVersion: agentInfo.agentVersion || '',
   };
   saveStore(store);
 }

@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """
-Built-in local Web Dashboard (127.0.0.1:43120) for MyAI PC Agent.
-Provides live Event Logs, Pairing with hotrogiaiphapso.info / Agent Key,
-and Settings configuration across Windows, macOS, and Linux.
+Built-in hardened local Web Dashboard (127.0.0.1:43120) for MyAI PC Agent.
+Protected against DNS Rebinding & CSRF via Host/Origin verification, random X-Local-Token,
+and masked secret keys (`agyk_...`). Supports 1-Click Self-Update (SHA-256 verified).
 """
 
 from __future__ import annotations
 
+import hmac
 import json
+import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict
 
+import agent_ext
 import autostart
 from agent_core import (
     AGENT_VERSION,
@@ -24,7 +27,7 @@ from agent_core import (
 )
 from ws_client import AgentWebSocketClient
 
-HTML_PAGE = """<!DOCTYPE html>
+HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="vi">
 <head>
 <meta charset="UTF-8" />
@@ -55,6 +58,7 @@ HTML_PAGE = """<!DOCTYPE html>
   input { padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:13.5px; font-family:inherit; outline:none; }
   input:focus { border-color:var(--primary); }
   .btn { border:1px solid transparent; border-radius:8px; padding:8px 13px; font-size:13px; font-weight:600; cursor:pointer; }
+  .btn:disabled { opacity:.6; cursor:not-allowed; }
   .btn-primary { background:var(--primary); color:#fff; }
   .btn-secondary { background:#f1f5f9; color:var(--text); border-color:#cbd5e1; }
   .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
@@ -90,7 +94,10 @@ HTML_PAGE = """<!DOCTYPE html>
   <div id="update-banner" class="card" style="display:none;background:rgba(37,99,235,.07);border-color:rgba(37,99,235,.3);">
     <div class="top">
       <div><strong id="update-text">Có phiên bản mới!</strong></div>
-      <a id="update-link" href="#" target="_blank" class="btn btn-primary" style="text-decoration:none;">⬇ Tải bản mới ↗</a>
+      <div class="row">
+        <button id="self-update-btn" class="btn btn-primary" onclick="runSelfUpdate()">⬆ Tự cập nhật &amp; Khởi động lại</button>
+        <a id="update-link" href="#" target="_blank" class="btn btn-secondary" style="text-decoration:none;">Xem Release ↗</a>
+      </div>
     </div>
   </div>
 
@@ -111,7 +118,7 @@ HTML_PAGE = """<!DOCTYPE html>
       <h2>⚙ Cấu hình &amp; Agent Key thủ công</h2>
       <form id="cfg-form">
         <label class="field">Server WebSocket URL<input id="c-server" /></label>
-        <label class="field">Agent Key (agyk_...)<input id="c-key" placeholder="Dán key tạo từ Web Portal..." /></label>
+        <label class="field"><span id="c-key-label">Agent Key (agyk_...)</span><input id="c-key" type="password" autocomplete="off" placeholder="Để trống nếu giữ nguyên key đã lưu..." /></label>
         <label class="field">Tên máy (Agent Name)<input id="c-name" /></label>
         <label class="field">Đường dẫn agy CLI<input id="c-agy" /></label>
         <label class="field">Thư mục làm việc mặc định (CWD)<input id="c-cwd" /></label>
@@ -134,14 +141,19 @@ HTML_PAGE = """<!DOCTYPE html>
 </div>
 
 <script>
+const LOCAL_TOKEN = "__LOCAL_TOKEN__";
 let cfgLoaded = false;
 let autostartEnabled = false;
 function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function localFetch(url, opts = {}) {
+  const headers = Object.assign({'X-Local-Token': LOCAL_TOKEN}, opts.headers || {});
+  return fetch(url, Object.assign({}, opts, { headers }));
+}
 async function toggleAutostart(){
   const btn = document.getElementById('autostart-btn');
   btn.disabled = true;
   try {
-    const r = await fetch('/api/autostart', {
+    const r = await localFetch('/api/autostart', {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
       body: JSON.stringify({ enabled: !autostartEnabled })
@@ -157,7 +169,7 @@ async function checkUpdate(force){
   const btn = document.getElementById('update-btn');
   if (force) { btn.disabled = true; btn.textContent = 'Đang kiểm tra...'; }
   try {
-    const r = await fetch('/api/update-check' + (force ? '?force=1' : ''));
+    const r = await localFetch('/api/update-check' + (force ? '?force=1' : ''));
     const u = await r.json();
     const banner = document.getElementById('update-banner');
     if (u.hasUpdate) {
@@ -171,9 +183,35 @@ async function checkUpdate(force){
     if (force) { btn.disabled = false; btn.textContent = '🔄 Cập nhật'; }
   }
 }
+async function runSelfUpdate(){
+  const btn = document.getElementById('self-update-btn');
+  btn.disabled = true;
+  btn.textContent = '⏳ Đang tải & xác thực SHA-256...';
+  try {
+    const r = await localFetch('/api/self-update', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ force: false })
+    });
+    const d = await r.json();
+    if (!r.ok) {
+      alert(d.error || 'Cập nhật thất bại');
+      btn.disabled = false;
+      btn.textContent = '⬆ Tự cập nhật & Khởi động lại';
+      return;
+    }
+    alert(d.message || 'Đã cập nhật! Agent đang khởi động lại...');
+    setTimeout(() => window.location.reload(), 3000);
+  } catch (e) {
+    alert('Lỗi kết nối: ' + e.message);
+    btn.disabled = false;
+    btn.textContent = '⬆ Tự cập nhật & Khởi động lại';
+  }
+}
 async function refreshAll(){
   try {
-    const r = await fetch('/api/status');
+    const r = await localFetch('/api/status');
+    if (!r.ok) return;
     const d = await r.json();
     const pill = document.getElementById('status-pill');
     pill.className = 'pill st-' + (d.status || 'offline');
@@ -186,19 +224,25 @@ async function refreshAll(){
       abtn.style.color = autostartEnabled ? '#15803d' : '';
       abtn.title = d.autostart.method || '';
     }
-    document.getElementById('sub-info').textContent = 'v' + (d.version || '1.2.1') + ' • ' + (d.agentId || 'Chưa ghép nối') + ' • Active runs: ' + (d.activeRuns || 0);
+    document.getElementById('sub-info').textContent = 'v' + (d.version || '1.3.0') + ' • ' + (d.agentId || 'Chưa ghép nối') + ' • Active runs: ' + (d.activeRuns || 0);
     document.getElementById('log-file-path').textContent = 'File log: ' + (d.logFile || '');
     if (d.config && d.config.portal_url) {
       document.getElementById('open-portal-link').href = d.config.portal_url;
     }
-    if (!cfgLoaded && d.config) {
-      cfgLoaded = true;
-      document.getElementById('c-server').value = d.config.server_url || '';
-      document.getElementById('c-key').value = d.config.agent_key || '';
-      document.getElementById('c-name').value = d.config.agent_name || '';
-      document.getElementById('p-name').value = d.config.agent_name || '';
-      document.getElementById('c-agy').value = d.config.agy_bin || '';
-      document.getElementById('c-cwd').value = d.config.default_cwd || '';
+    if (d.config) {
+      const kLabel = document.getElementById('c-key-label');
+      kLabel.textContent = d.config.has_agent_key
+        ? ('Agent Key (đã lưu: ' + (d.config.agent_key_masked || 'agyk_...') + ')')
+        : 'Agent Key (agyk_... — chưa cấu hình)';
+      if (!cfgLoaded) {
+        cfgLoaded = true;
+        document.getElementById('c-server').value = d.config.server_url || '';
+        document.getElementById('c-key').value = '';
+        document.getElementById('c-name').value = d.config.agent_name || '';
+        document.getElementById('p-name').value = d.config.agent_name || '';
+        document.getElementById('c-agy').value = d.config.agy_bin || '';
+        document.getElementById('c-cwd').value = d.config.default_cwd || '';
+      }
     }
     const logsEl = document.getElementById('logs');
     if (!d.events || !d.events.length) {
@@ -217,25 +261,28 @@ async function refreshAll(){
   } catch(e) {}
 }
 async function reconnect(){
-  await fetch('/api/reconnect', {method:'POST'});
+  await localFetch('/api/reconnect', {method:'POST'});
   setTimeout(refreshAll, 500);
 }
 document.getElementById('cfg-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const msg = document.getElementById('cfg-msg');
   msg.className = 'msg';
-  const r = await fetch('/api/config', {
+  const payload = {
+    server_url: document.getElementById('c-server').value.trim(),
+    agent_name: document.getElementById('c-name').value.trim(),
+    agy_bin: document.getElementById('c-agy').value.trim(),
+    default_cwd: document.getElementById('c-cwd').value.trim(),
+  };
+  const keyVal = document.getElementById('c-key').value.trim();
+  if (keyVal) payload.agent_key = keyVal;
+  const r = await localFetch('/api/config', {
     method:'POST',
     headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({
-      server_url: document.getElementById('c-server').value.trim(),
-      agent_key: document.getElementById('c-key').value.trim(),
-      agent_name: document.getElementById('c-name').value.trim(),
-      agy_bin: document.getElementById('c-agy').value.trim(),
-      default_cwd: document.getElementById('c-cwd').value.trim(),
-    })
+    body: JSON.stringify(payload)
   });
   const d = await r.json();
+  if (r.ok) document.getElementById('c-key').value = '';
   msg.className = 'msg ' + (r.ok ? 'ok' : 'err');
   msg.textContent = r.ok ? 'Đã lưu cấu hình & đang kết nối lại!' : (d.error || 'Lỗi');
   setTimeout(refreshAll, 600);
@@ -244,7 +291,7 @@ document.getElementById('pair-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const msg = document.getElementById('pair-msg');
   msg.className = 'msg';
-  const r = await fetch('/api/pair', {
+  const r = await localFetch('/api/pair', {
     method:'POST',
     headers:{'Content-Type':'application/json'},
     body: JSON.stringify({
@@ -258,7 +305,7 @@ document.getElementById('pair-form').addEventListener('submit', async (e) => {
     document.getElementById('p-pass').value = '';
     cfgLoaded = false;
     msg.className = 'msg ok';
-    msg.textContent = 'Ghép nối thành công! Agent Key đã được lưu và đang kết nối...';
+    msg.textContent = 'Ghép nối thành công! Agent Key đã được lưu an toàn và đang kết nối...';
   } else {
     msg.className = 'msg err';
     msg.textContent = d.error || 'Ghép nối thất bại';
@@ -280,15 +327,41 @@ def start_local_ui_server(
     events: EventLogger,
     port: int = 43120,
 ) -> ThreadingHTTPServer:
+    local_csrf_token = secrets.token_urlsafe(32)
+    rendered_html = HTML_TEMPLATE.replace("__LOCAL_TOKEN__", local_csrf_token).encode("utf-8")
+    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", "127.0.0.1", "localhost"}
+    allowed_origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
-            return  # quiet stdout
+            return
+
+        def _check_host(self) -> bool:
+            host = (self.headers.get("Host") or "").strip().lower()
+            if host not in allowed_hosts:
+                self._send_json({"error": "Blocked invalid Host header (DNS rebinding guard)."}, code=403)
+                return False
+            return True
+
+        def _check_api_security(self) -> bool:
+            if not self._check_host():
+                return False
+            origin = (self.headers.get("Origin") or "").strip().lower()
+            if origin and origin not in allowed_origins:
+                self._send_json({"error": "Blocked cross-origin request."}, code=403)
+                return False
+            provided = (self.headers.get("X-Local-Token") or "").strip()
+            if not provided or not hmac.compare_digest(provided, local_csrf_token):
+                self._send_json({"error": "Missing or invalid X-Local-Token."}, code=403)
+                return False
+            return True
 
         def _send_json(self, obj: Dict[str, Any], code: int = 200) -> None:
             raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Frame-Options", "DENY")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
@@ -301,14 +374,28 @@ def start_local_ui_server(
             except Exception:
                 return {}
 
+        def _public_config(self) -> Dict[str, Any]:
+            cfg = dict(runtime.config)
+            raw_key = str(cfg.pop("agent_key", "") or "")
+            cfg["has_agent_key"] = bool(raw_key)
+            cfg["agent_key_masked"] = agent_ext.mask_secret_key(raw_key)
+            return cfg
+
         def do_GET(self) -> None:
+            if not self._check_host():
+                return
+
             if self.path == "/" or self.path.startswith("/?"):
-                body = HTML_PAGE.encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Content-Length", str(len(rendered_html)))
                 self.end_headers()
-                self.wfile.write(body)
+                self.wfile.write(rendered_html)
+                return
+
+            if not self._check_api_security():
                 return
 
             if self.path.startswith("/api/update-check"):
@@ -327,7 +414,7 @@ def start_local_ui_server(
                         "activeRuns": runtime.active_run_count(),
                         "logFile": str(EVENT_LOG_FILE),
                         "autostart": autostart.get_status(),
-                        "config": runtime.config,
+                        "config": self._public_config(),
                         "events": events.get_recent(120),
                     }
                 )
@@ -337,9 +424,22 @@ def start_local_ui_server(
             self.end_headers()
 
         def do_POST(self) -> None:
+            if not self._check_api_security():
+                return
+
             if self.path == "/api/reconnect":
                 ws_client.request_reconnect()
                 self._send_json({"ok": True})
+                return
+
+            if self.path == "/api/self-update":
+                body = self._read_json()
+                try:
+                    res = runtime.self_update(force=bool(body.get("force")))
+                    self._send_json(res)
+                except Exception as e:
+                    events.log("error", "self_update", str(e))
+                    self._send_json({"error": str(e)}, code=400)
                 return
 
             if self.path == "/api/autostart":
@@ -361,9 +461,12 @@ def start_local_ui_server(
             if self.path == "/api/config":
                 body = self._read_json()
                 cfg = dict(runtime.config)
-                for k in ("server_url", "portal_url", "agent_key", "agent_name", "agy_bin", "default_cwd"):
+                for k in ("server_url", "portal_url", "agent_name", "agy_bin", "default_cwd"):
                     if k in body and isinstance(body[k], str):
                         cfg[k] = body[k].strip()
+                raw_new_key = str(body.get("agent_key") or "").strip()
+                if raw_new_key and "..." not in raw_new_key:
+                    cfg["agent_key"] = raw_new_key
                 if cfg.get("server_url"):
                     http_base = cfg["server_url"].replace("wss://", "https://").replace("ws://", "http://")
                     if "/agent/ws" in http_base:
@@ -372,7 +475,7 @@ def start_local_ui_server(
                 runtime.update_config(cfg)
                 events.log("info", "config_saved", f"Đã cập nhật cấu hình (Agent: {cfg.get('agent_name')})")
                 ws_client.request_reconnect()
-                self._send_json({"ok": True, "config": cfg})
+                self._send_json({"ok": True, "config": self._public_config()})
                 return
 
             if self.path == "/api/pair":

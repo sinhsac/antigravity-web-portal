@@ -4,9 +4,6 @@ on:
   push:
     tags:
       - 'v*'
-    paths:
-      - 'agent-client/**'
-      - '.github/workflows/build-agent.yml'
   workflow_dispatch:
 
 permissions:
@@ -31,13 +28,16 @@ jobs:
           - os: ubuntu-24.04
             label: linux-x64
             artifact: MyAI-Agent-linux-x64.tar.gz
+          - os: ubuntu-24.04-arm
+            label: linux-arm64
+            artifact: MyAI-Agent-linux-arm64.tar.gz
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -66,16 +66,18 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent MyAI-Agent.app ../../release-assets/MyAI-Agent-macos-arm64.zip
 
       - name: Package Linux binary (.tar.gz)
-        if: matrix.label == 'linux-x64'
+        if: startsWith(matrix.label, 'linux-')
         run: |
-          python -c "import sysconfig; cflags = sysconfig.get_config_var('CFLAGS') or ''; assert 'x86-64-v3' not in cflags, f'Unexpected x86-64-v3 Python build: {cflags}'"
+          if [ "${{ matrix.label }}" = "linux-x64" ]; then
+            python -c "import sysconfig; cflags = sysconfig.get_config_var('CFLAGS') or ''; assert 'x86-64-v3' not in cflags, f'Unexpected x86-64-v3 Python build: {cflags}'"
+          fi
           chmod +x agent-client/dist/MyAI-Agent
           ./agent-client/dist/MyAI-Agent --help >/dev/null
           mkdir -p release-assets
-          tar -czf release-assets/MyAI-Agent-linux-x64.tar.gz -C agent-client/dist MyAI-Agent
+          tar -czf release-assets/${{ matrix.artifact }} -C agent-client/dist MyAI-Agent
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: release-assets/${{ matrix.artifact }}
@@ -84,22 +86,37 @@ jobs:
     name: Publish GitHub Release
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
+      - name: Checkout full git history & tags for Release Notes
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
       - name: Download all platform binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: all-assets
           merge-multiple: true
 
-      - name: List release assets
-        run: ls -lh all-assets/
+      - name: Generate SHA256SUMS.txt & structured Release Description
+        run: |
+          cd all-assets
+          sha256sum MyAI-Agent-* | tee SHA256SUMS.txt
+          cd ..
+          ls -lh all-assets/
+          python3 scripts/generate-release-notes.py "${GITHUB_REF_NAME}" all-assets/SHA256SUMS.txt RELEASE_NOTES.md
+          cat RELEASE_NOTES.md
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: Create GitHub Release with detailed description & assets
+        uses: softprops/action-gh-release@v3
         with:
-          generate_release_notes: true
+          name: "MyAI Agent & Web Portal ${{ github.ref_name }}"
+          body_path: RELEASE_NOTES.md
+          generate_release_notes: false
           files: |
             all-assets/MyAI-Agent-windows-x64.exe
             all-assets/MyAI-Agent-macos-arm64.zip
             all-assets/MyAI-Agent-linux-x64.tar.gz
+            all-assets/MyAI-Agent-linux-arm64.tar.gz
+            all-assets/SHA256SUMS.txt

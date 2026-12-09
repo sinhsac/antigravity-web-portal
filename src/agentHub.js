@@ -18,6 +18,10 @@ const connectedAgents = new Map();
 // Active & recently finished remote chat runs indexed by runId (decoupled from browser SSE)
 const remoteRuns = new Map();
 const recentRemoteRuns = new Map();
+// Active remote PTY terminal sessions indexed by sessionId
+const remotePtySessions = new Map();
+// Run completion hooks (for Prompt Queue & Scheduled Cron)
+const runFinishedHooks = new Set();
 // Rolling server-side event log for remote agents
 const eventLogs = [];
 
@@ -100,6 +104,24 @@ function finalizeRemoteRun(runState, donePayload) {
   setTimeout(() => recentRemoteRuns.delete(runState.runId), RECENT_RUN_TTL_MS).unref?.();
   emitRemoteRunEvent(runState, 'done', donePayload || { runId: runState.runId, conversationId: runState.conversationId, exitCode: 0, aborted: false });
   runState.subscribers.clear();
+  for (const hook of runFinishedHooks) {
+    try {
+      hook({
+        agentId: runState.agentId,
+        runId: runState.runId,
+        conversationId: runState.conversationId,
+        aborted: Boolean(donePayload?.aborted || runState.aborted),
+        exitCode: donePayload?.exitCode ?? 0,
+        finalResponse: runState.finalResponse || '',
+      });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function onRemoteRunFinished(fn) {
+  runFinishedHooks.add(fn);
 }
 
 function findRemoteRun(agentId, runIdOrConvId) {
@@ -191,6 +213,7 @@ function listAgentsForUser(user) {
       osRelease: agent.osRelease,
       user: agent.osUser,
       defaultCwd: agent.defaultCwd,
+      agentVersion: agent.agentVersion || '',
       agyVersion: agent.agyVersion,
       ownerUsername: agent.ownerUsername,
       online: true,
@@ -215,6 +238,7 @@ function listAgentsForUser(user) {
       osRelease: '',
       user: k.lastAgentInfo.user || '',
       defaultCwd: k.lastAgentInfo.defaultCwd || '',
+      agentVersion: k.lastAgentInfo.agentVersion || '',
       agyVersion: '',
       ownerUsername: k.ownerUsername,
       online: false,
@@ -482,6 +506,27 @@ function handleAgentMessage(agent, msg) {
     return;
   }
 
+  if (msg.type === 'pty_event' && msg.sessionId) {
+    const sess = remotePtySessions.get(msg.sessionId);
+    if (!sess || sess.agentId !== agent.agentId) return;
+    const entry = { event: msg.event || 'output', payload: msg.payload || {} };
+    sess.history.push(entry);
+    if (sess.history.length > 250) sess.history.shift();
+    for (const fn of sess.subscribers) {
+      try {
+        fn(entry);
+      } catch {
+        // ignore
+      }
+    }
+    if (msg.event === 'exit') {
+      sess.closed = true;
+      remotePtySessions.delete(msg.sessionId);
+      sess.subscribers.clear();
+    }
+    return;
+  }
+
   if (msg.type === 'event_log' && msg.entry) {
     recordEvent({
       level: msg.entry.level || 'info',
@@ -583,6 +628,7 @@ function attachWebSocketServer(httpServer) {
           osRelease: String(msg.osRelease || '').slice(0, 64),
           osUser: String(msg.user || '').slice(0, 64),
           defaultCwd: String(msg.defaultCwd || '').slice(0, 260),
+          agentVersion: String(msg.agentVersion || '').slice(0, 32),
           agyVersion: String(msg.agyVersion || '').slice(0, 64),
           remoteIp: String(remoteIp),
           connectedAt: new Date().toISOString(),
@@ -703,6 +749,24 @@ function attachWebSocketServer(httpServer) {
       }
       authedAgent.pendingRpcs.clear();
 
+      // Close any open interactive PTY terminal sessions for this dropped socket
+      if (isCurrentSocket) {
+        for (const [sid, sess] of remotePtySessions.entries()) {
+          if (sess.agentId !== authedAgent.agentId) continue;
+          const exitEntry = { event: 'exit', payload: { exitCode: -1, reason: 'Agent disconnected' } };
+          for (const fn of sess.subscribers) {
+            try {
+              fn(exitEntry);
+            } catch {
+              // ignore
+            }
+          }
+          sess.closed = true;
+          sess.subscribers.clear();
+          remotePtySessions.delete(sid);
+        }
+      }
+
       // IMPORTANT: Only put active remote runs into reconnect grace period (DO NOT kill/fail them!).
       // AGY continues running undisturbed on the PC and will replay all missed events on auto-reconnect.
       if (isCurrentSocket) {
@@ -790,6 +854,60 @@ function attachWebSocketServer(httpServer) {
   return wss;
 }
 
+async function openRemotePtySession(agentId, { sessionId, cwd = '', cols = 100, rows = 28 }) {
+  const sid = String(sessionId || crypto.randomUUID());
+  const sess = {
+    sessionId: sid,
+    agentId,
+    closed: false,
+    history: [],
+    subscribers: new Set(),
+  };
+  remotePtySessions.set(sid, sess);
+  try {
+    const res = await callRpc(agentId, 'pty_open', { sessionId: sid, cwd, cols, rows }, 15000);
+    return { ...res, sessionId: sid };
+  } catch (err) {
+    remotePtySessions.delete(sid);
+    throw err;
+  }
+}
+
+async function writeRemotePty(agentId, sessionId, dataBase64) {
+  return callRpc(agentId, 'pty_write', { sessionId, dataBase64 }, 10000);
+}
+
+async function resizeRemotePty(agentId, sessionId, cols, rows) {
+  return callRpc(agentId, 'pty_resize', { sessionId, cols, rows }, 10000);
+}
+
+async function closeRemotePtySession(agentId, sessionId) {
+  const sess = remotePtySessions.get(sessionId);
+  if (sess) {
+    sess.closed = true;
+    sess.subscribers.clear();
+    remotePtySessions.delete(sessionId);
+  }
+  try {
+    return await callRpc(agentId, 'pty_close', { sessionId }, 8000);
+  } catch {
+    return { closed: true };
+  }
+}
+
+function subscribeRemotePty(agentId, sessionId, listener) {
+  const sess = remotePtySessions.get(sessionId);
+  if (!sess || (agentId && sess.agentId !== agentId)) return null;
+  for (const item of sess.history) {
+    listener(item);
+  }
+  if (sess.closed) return { unsubscribe: () => {} };
+  sess.subscribers.add(listener);
+  return {
+    unsubscribe: () => sess.subscribers.delete(listener),
+  };
+}
+
 module.exports = {
   attachWebSocketServer,
   recordEvent,
@@ -803,4 +921,10 @@ module.exports = {
   findRemoteRun,
   listActiveRemoteRuns,
   disconnectAgentsByKeyId,
+  onRemoteRunFinished,
+  openRemotePtySession,
+  writeRemotePty,
+  resizeRemotePty,
+  closeRemotePtySession,
+  subscribeRemotePty,
 };

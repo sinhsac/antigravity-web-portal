@@ -77,6 +77,8 @@ def main() -> int:
         "PIL",
         "--hidden-import",
         "pystray",
+        "--hidden-import",
+        "agent_ext",
     ]
 
     if sys.platform.startswith("win"):

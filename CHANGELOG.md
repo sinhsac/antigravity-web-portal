@@ -1,0 +1,27 @@
+# Changelog
+
+Mọi thay đổi quan trọng của **Antigravity Web Portal & MyAI PC Agent** đều được ghi nhận tại đây và tự động đính kèm vào phần mô tả của **GitHub Releases**.
+
+## [v1.3.0] - 2026-12-09
+
+### 🚀 Tính năng mới nổi bật (New Features)
+- **1-Click Remote Agent Self-Update (Xác thực SHA-256):** Cập nhật trực tiếp các máy PC Agent từ xa ngay trên trang `/agents` của Web Portal (hoặc từ System Tray / Dashboard `127.0.0.1:43120`). Tự động tải đúng gói cài đặt theo hệ điều hành/kiến trúc, đối chiếu mã băm `SHA256SUMS.txt` và khởi động lại dịch vụ nền an toàn.
+- **Interactive Live Web Terminal (`xterm.js` + PTY):** Bổ sung chế độ **⚡ Live PTY** bên cạnh Quick Shell — mở phiên PTY tương tác hai chiều thời gian thực (`bash`/`zsh` trên Linux & macOS, `PowerShell`/`cmd` trên Windows) hỗ trợ màu ANSI, `htop`, `vim`, `tail -f`, tự co giãn khung nhìn (`TIOCSWINSZ`) mà không cần mở cổng SSH.
+- **Đường hầm xem trước Localhost từ xa (HTTP Port Preview Tunnel `/preview/:agentId/:port/*`):** Truy cập trực tiếp ứng dụng Web/API đang chạy tại `127.0.0.1:<port>` (VD: `:3000`, `:5173`, `:8080`) trên máy chủ hoặc bất kỳ PC Agent nào ngay từ trình duyệt / iPhone Safari qua WebSocket bảo mật.
+- **Hàng đợi tác vụ (Prompt Queue):** Cho phép nhập và xếp hàng các yêu cầu tiếp theo (`⏳`) ngay trong lúc `agy` đang bận xử lý; tự động chạy nối tiếp và stream trực tiếp ngay khi lượt hiện tại hoàn tất.
+- **Lập lịch chạy AGY tự động (Scheduled Cron Studio `/prompts`):** Hẹn giờ cho `agy` tự thực thi định kỳ theo giờ hằng ngày (`HH:MM`), chu kỳ mỗi `N` phút hoặc biểu thức Cron 5 trường chuẩn trên máy chủ / PC từ xa, kèm tùy chọn bắn cảnh báo Push Event / Webhook khi hoàn tất.
+- **Git Status, Unified Diff & Commit/Rollback ngay trong File Manager (`/files`):** Thêm bảng **🌿 Git** hiển thị nhánh hiện tại, số file thay đổi, xem diff màu trực quan (`+`/`-`), hoàn tác (`Discard`) từng file và `Commit` / `Commit & Push` 1 chạm.
+- **Truyền file lớn theo Chunk (tới 512MB) & Nén tải cả thư mục dạng `.zip`:** Nâng cấp cơ chế upload/download qua WebSocket theo từng gói 1MB (không nghẽn RAM hay giới hạn 15MB cũ) và thêm nút **📦 Tải ZIP** cho mọi thư mục trên `/files`.
+- **Hỗ trợ thêm kiến trúc `linux-arm64`:** Phát hành sẵn gói `MyAI-Agent-linux-arm64.tar.gz` cho Raspberry Pi, Orange Pi và máy chủ ARM64.
+
+### 🔒 Bảo mật & Độ ổn định (Security & Reliability)
+- **Khóa chặt Dashboard cục bộ `127.0.0.1:43120`:** Bổ sung chống DNS Rebinding (kiểm tra `Host` header), chống CSRF (`Origin` + token phiên ngẫu nhiên `X-Local-Token`), che (mask) `agent_key` trên API trạng thái và ép quyền `0700`/`0600` cho `~/.myai-agent/config.json`.
+- **Chuẩn hóa GitHub Actions lên Node 24 & Tự sinh mô tả Release chi tiết:** Nâng cấp toàn bộ actions (`checkout@v7`, `setup-python@v7`, `upload-artifact@v7`, `download-artifact@v8`, `action-gh-release@v3`), xuất `SHA256SUMS.txt` và tự động tổng hợp Release Notes chi tiết cho mỗi phiên bản.
+
+---
+
+## [v1.2.1] - 2026-12-09
+
+### 🐛 Sửa lỗi (Bug Fixes)
+- Cố định runner build Linux về `ubuntu-24.04` thay vì `ubuntu-latest` (Ubuntu 26.04 biên dịch Python với `-march=x86-64-v3` / AVX2), khắc phục triệt để lỗi `Illegal instruction (core dumped)` trên các CPU x86_64 không có tập lệnh AVX2.
+- Sửa nhận diện phiên headless trên Linux trong `autostart.py` để tạo đúng dịch vụ `systemd --user` và bổ sung `~/.local/bin` vào `PATH`.

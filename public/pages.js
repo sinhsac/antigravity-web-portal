@@ -18,7 +18,28 @@
     logFilter: 'all',
     lastCreatedKey: null,
     quickPrompts: [],
+    schedules: [],
+    promptsTab: 'quick',
+    previewPort: 3000,
+    previewPath: '/',
+    releaseInfo: null,
   };
+
+  function parseSemverTuple(v) {
+    const m = String(v || '').match(/\d+/g) || [];
+    return [Number(m[0] || 0), Number(m[1] || 0), Number(m[2] || 0)];
+  }
+
+  function isNewerSemver(latest, current) {
+    if (!latest || !current) return false;
+    const a = parseSemverTuple(latest);
+    const b = parseSemverTuple(current);
+    for (let i = 0; i < 3; i++) {
+      if (a[i] > b[i]) return true;
+      if (a[i] < b[i]) return false;
+    }
+    return false;
+  }
 
   function escapeHtml(str) {
     return String(str || '')
@@ -293,7 +314,7 @@
   // ============================================================
 
   function setAgentsTab(tab, pushUrl = true) {
-    const valid = ['agents', 'keys', 'logs', 'notify'].includes(tab) ? tab : 'agents';
+    const valid = ['agents', 'preview', 'keys', 'logs', 'notify'].includes(tab) ? tab : 'agents';
     state.activeTab = valid;
     document.querySelectorAll('.sub-tab[data-tab]').forEach((b) => {
       b.classList.toggle('active', b.dataset.tab === valid);
@@ -317,20 +338,28 @@
     root.innerHTML = '<div class="pg-card"><div class="muted">Đang tải...</div></div>';
 
     if (state.activeTab === 'agents') {
-      await loadAgents(state.currentAgentId);
+      const [, relRes] = await Promise.allSettled([
+        loadAgents(state.currentAgentId),
+        apiFetch('/api/agents/release-info'),
+      ]);
+      if (relRes.status === 'fulfilled') state.releaseInfo = relRes.value;
+      const latestTag = state.releaseInfo?.latestVersion || '';
+
       if (!state.agents.length) {
         root.innerHTML = '<div class="pg-card"><div class="muted">Chưa có máy nào. Hãy sang tab <b>🔑 Agent Keys</b> để ghép nối PC của bạn.</div></div>';
         return;
       }
       const card = document.createElement('section');
       card.className = 'pg-card';
-      card.innerHTML = `<div class="pg-card-head"><h2 class="pg-card-title">Danh sách máy chủ &amp; PC Agents (${state.agents.length})</h2><button id="btn-ref-agents" type="button" class="btn btn-secondary btn-xs">↻ Làm mới</button></div><div class="item-list"></div>`;
+      card.innerHTML = `<div class="pg-card-head"><h2 class="pg-card-title">Danh sách máy chủ &amp; PC Agents (${state.agents.length})${latestTag ? ` <span class="pill pill-muted">Release mới nhất: ${escapeHtml(latestTag)}</span>` : ''}</h2><button id="btn-ref-agents" type="button" class="btn btn-secondary btn-xs">↻ Làm mới</button></div><div class="item-list"></div>`;
       card.querySelector('#btn-ref-agents').addEventListener('click', renderAgentsTab);
       const list = card.querySelector('.item-list');
 
       for (const a of state.agents) {
         const ico = platformIcon(a.platform, a.isLocal);
         const memTxt = a.metrics?.memoryPercent !== undefined ? ` • RAM ${a.metrics.memoryPercent}%` : '';
+        const ver = a.agentVersion ? (a.agentVersion.startsWith('v') ? a.agentVersion : `v${a.agentVersion}`) : '';
+        const hasUpd = !a.isLocal && a.online && latestTag && (!ver || isNewerSemver(latestTag, ver));
         const row = document.createElement('div');
         row.className = `item-card${a.id === state.currentAgentId ? ' selected' : ''}`;
         row.innerHTML = `
@@ -338,18 +367,138 @@
             <div class="item-title">
               <span>${ico} ${escapeHtml(a.name)}</span>
               <span class="pill ${a.online ? 'pill-green' : 'pill-muted'}">${a.online ? 'Online' : 'Offline'}</span>
+              ${ver ? `<span class="pill pill-muted">${escapeHtml(ver)}</span>` : ''}
+              ${hasUpd ? `<span class="pill pill-amber">✨ Có bản mới ${escapeHtml(latestTag)}</span>` : ''}
               ${a.activeRuns ? `<span class="pill pill-blue">${a.activeRuns} tác vụ đang chạy</span>` : ''}
             </div>
             <div class="item-sub">${escapeHtml(a.user || '')}@${escapeHtml(a.hostname || '')} • ${escapeHtml(a.platform || '')}${a.arch ? '/' + escapeHtml(a.arch) : ''}${memTxt}</div>
             ${a.defaultCwd ? `<div class="item-sub">CWD: ${escapeHtml(a.defaultCwd)}</div>` : ''}
           </div>
           <div class="item-actions">
+            ${!a.isLocal && a.online ? `<button type="button" class="btn ${hasUpd ? 'btn-primary' : 'btn-ghost'} btn-xs btn-self-upd" title="Tải bản mới từ GitHub Release (xác thực SHA-256) và tự khởi động lại Agent">⬆ ${hasUpd ? 'Cập nhật ngay' : 'Cập nhật'}</button>` : ''}
+            ${a.online ? `<button type="button" class="btn btn-secondary btn-xs btn-port-preview" title="Xem ứng dụng web đang mở cổng localhost trên máy này">🌐 Port</button>` : ''}
             <a href="/files?agent=${encodeURIComponent(a.id)}" class="btn btn-secondary btn-xs ${!a.online ? 'hidden' : ''}">📁 Files</a>
             <a href="/?agent=${encodeURIComponent(a.id)}" class="btn btn-primary btn-xs ${!a.online ? 'hidden' : ''}">💬 Mở Chat</a>
           </div>
         `;
+        row.querySelector('.btn-self-upd')?.addEventListener('click', async (e) => {
+          const btn = e.currentTarget;
+          if (!confirm(`Tự động cập nhật PC Agent "${a.name}" lên bản mới nhất (${latestTag || 'GitHub Release'}) và khởi động lại dịch vụ nền?`)) return;
+          btn.disabled = true;
+          btn.textContent = '⏳ Đang cập nhật...';
+          try {
+            const res = await apiFetch('/api/agents/self-update', {
+              method: 'POST',
+              headers: { 'X-Agent-Id': a.id },
+              body: { force: !hasUpd },
+            });
+            showToast(res.message || 'Đã gửi lệnh cập nhật thành công!', 'success');
+            setTimeout(() => renderAgentsTab(), 3800);
+          } catch (err) {
+            showToast(`Lỗi cập nhật "${a.name}": ${err.message}`, 'error');
+            btn.disabled = false;
+            btn.textContent = '⬆ Cập nhật';
+          }
+        });
+        row.querySelector('.btn-port-preview')?.addEventListener('click', () => {
+          state.currentAgentId = a.id;
+          localStorage.setItem(STORAGE_AGENT_KEY, a.id);
+          if ($('pg-agent-select')) $('pg-agent-select').value = a.id;
+          setAgentsTab('preview', true);
+        });
         list.appendChild(row);
       }
+      root.innerHTML = '';
+      root.appendChild(card);
+      return;
+    }
+
+    if (state.activeTab === 'preview') {
+      await loadAgents(state.currentAgentId);
+      const onlineAgents = state.agents.filter((a) => a.online);
+      if (!onlineAgents.length) {
+        root.innerHTML = '<div class="pg-card"><div class="muted">Chưa có máy nào đang Online để mở Port Preview.</div></div>';
+        return;
+      }
+      const selectedId = onlineAgents.find((a) => a.id === state.currentAgentId)?.id || onlineAgents[0].id;
+      const card = document.createElement('section');
+      card.className = 'pg-card';
+      card.innerHTML = `
+        <h2 class="pg-card-title">🌐 Đường hầm xem trước ứng dụng Localhost từ xa (HTTP Port Tunnel)</h2>
+        <p class="muted" style="margin:0 0 10px;font-size:12.5px;">
+          Truy cập trực tiếp ứng dụng Web / API đang chạy ở <code>127.0.0.1:&lt;port&gt;</code> trên máy chủ hoặc bất kỳ PC Agent nào qua WebSocket bảo mật mà không cần mở port router hay cài VPN.
+        </p>
+        <form id="port-preview-form" class="preview-toolbar">
+          <select id="pv-agent" class="pg-select" style="max-width:240px;">
+            ${onlineAgents
+              .map(
+                (a) =>
+                  `<option value="${escapeHtml(a.id)}" ${a.id === selectedId ? 'selected' : ''}>${platformIcon(a.platform, a.isLocal)} ${escapeHtml(a.name)}</option>`
+              )
+              .join('')}
+          </select>
+          <input id="pv-port" type="number" min="1" max="65535" value="${Number(state.previewPort || 3000)}" required placeholder="Port (VD: 3000)" style="width:120px;padding:8px 10px;border:1px solid var(--border-strong);border-radius:10px;background:var(--bg);color:var(--text);" />
+          <input id="pv-path" type="text" value="${escapeHtml(state.previewPath || '/')}" placeholder="/ (đường dẫn)" style="flex:1;min-width:140px;padding:8px 10px;border:1px solid var(--border-strong);border-radius:10px;background:var(--bg);color:var(--text);font-family:var(--font-mono);" />
+          <button type="submit" class="btn btn-primary btn-sm">▶ Xem trực tiếp</button>
+          <button type="button" id="btn-pv-newtab" class="btn btn-secondary btn-sm">↗ Mở Tab mới</button>
+        </form>
+        <div class="port-chips">
+          <span class="muted" style="font-size:12px;">Cổng phổ biến:</span>
+          <button type="button" class="port-chip" data-port="3000">:3000 (Node/Next)</button>
+          <button type="button" class="port-chip" data-port="5173">:5173 (Vite)</button>
+          <button type="button" class="port-chip" data-port="8000">:8000 (Python/PHP)</button>
+          <button type="button" class="port-chip" data-port="8080">:8080 (Web)</button>
+          <button type="button" class="port-chip" data-port="43120">:43120 (Agent UI)</button>
+        </div>
+        <div id="pv-stage" class="preview-frame-wrap hidden">
+          <iframe id="pv-iframe" class="preview-frame" title="Localhost Port Preview"></iframe>
+        </div>
+      `;
+
+      const buildPreviewUrl = async (withBootToken = false) => {
+        const aid = card.querySelector('#pv-agent').value;
+        const port = Number(card.querySelector('#pv-port').value || 3000);
+        let subPath = card.querySelector('#pv-path').value.trim() || '/';
+        if (!subPath.startsWith('/')) subPath = '/' + subPath;
+        state.previewPort = port;
+        state.previewPath = subPath;
+        await apiFetch('/api/preview/session', { method: 'POST' });
+        const base = `/preview/${encodeURIComponent(aid)}/${port}${subPath}`;
+        if (!withBootToken) return base;
+        const sep = base.includes('?') ? '&' : '?';
+        return `${base}${sep}__myai_token=${encodeURIComponent(state.token)}`;
+      };
+
+      card.querySelectorAll('.port-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          card.querySelector('#pv-port').value = chip.dataset.port;
+          card.querySelector('#port-preview-form').requestSubmit();
+        });
+      });
+
+      card.querySelector('#port-preview-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+          const url = await buildPreviewUrl(false);
+          const stage = card.querySelector('#pv-stage');
+          const iframe = card.querySelector('#pv-iframe');
+          stage.classList.remove('hidden');
+          iframe.src = url;
+          showToast(`Đang kết nối cổng :${state.previewPort}...`, 'info');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+
+      card.querySelector('#btn-pv-newtab').addEventListener('click', async () => {
+        try {
+          const url = await buildPreviewUrl(true);
+          window.open(url, '_blank', 'noopener');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+
       root.innerHTML = '';
       root.appendChild(card);
       return;
@@ -840,6 +989,126 @@
     });
   }
 
+  function setPromptsSubTab(tab) {
+    state.promptsTab = tab === 'cron' ? 'cron' : 'quick';
+    document.querySelectorAll('.sub-tab[data-ptab]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.ptab === state.promptsTab);
+    });
+    $('ptab-quick')?.classList.toggle('hidden', state.promptsTab !== 'quick');
+    $('ptab-cron')?.classList.toggle('hidden', state.promptsTab !== 'cron');
+    if (state.promptsTab === 'cron') {
+      populateCronAgentSelect();
+      loadAndRenderSchedules();
+    }
+  }
+
+  function populateCronAgentSelect() {
+    const sel = $('cf-agent');
+    if (!sel) return;
+    sel.innerHTML = state.agents
+      .map(
+        (a) =>
+          `<option value="${escapeHtml(a.id)}" ${a.id === state.currentAgentId ? 'selected' : ''}>${a.online ? '🟢' : '⚪'} ${platformIcon(a.platform, a.isLocal)} ${escapeHtml(a.name)}</option>`
+      )
+      .join('');
+  }
+
+  async function loadAndRenderSchedules() {
+    const listEl = $('cron-list');
+    if (!listEl) return;
+    try {
+      const data = await apiFetch('/api/schedules');
+      state.schedules = data.schedules || [];
+      renderSchedulesList();
+    } catch (err) {
+      listEl.innerHTML = `<div class="alert-err">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  function formatScheduleRule(s) {
+    if (s.scheduleType === 'daily') return `Hằng ngày lúc ${s.dailyTime || '07:00'}`;
+    if (s.scheduleType === 'interval') return `Mỗi ${s.intervalMinutes || 60} phút`;
+    return `Cron: ${s.cronExpr}`;
+  }
+
+  function renderSchedulesList() {
+    const listEl = $('cron-list');
+    const titleEl = $('cron-count-title');
+    if (!listEl) return;
+    if (titleEl) titleEl.textContent = `Lịch đang cấu hình (${state.schedules.length})`;
+    listEl.innerHTML = '';
+
+    if (!state.schedules.length) {
+      listEl.innerHTML = '<div class="muted">Chưa có lịch chạy tự động nào. Hãy tạo lịch ở biểu mẫu bên trái!</div>';
+      return;
+    }
+
+    for (const s of state.schedules) {
+      const agentObj = state.agents.find((a) => a.id === s.agentId);
+      const agentLabel = agentObj ? agentObj.name : s.agentId;
+      const stPill =
+        s.lastStatus === 'running'
+          ? '<span class="pill pill-blue">● Đang chạy</span>'
+          : s.lastStatus === 'success'
+            ? '<span class="pill pill-green">✓ Thành công</span>'
+            : s.lastStatus === 'error'
+              ? '<span class="pill pill-amber">⚠ Lỗi</span>'
+              : '';
+      const row = document.createElement('div');
+      row.className = 'item-card';
+      row.innerHTML = `
+        <div class="item-info">
+          <div class="item-title">
+            <span>⏰ ${escapeHtml(s.name)}</span>
+            <span class="pill ${s.enabled ? 'pill-green' : 'pill-muted'}">${s.enabled ? 'Đang bật' : 'Tạm tắt'}</span>
+            ${stPill}
+          </div>
+          <div class="item-sub"><strong>${escapeHtml(formatScheduleRule(s))}</strong> • Máy: ${escapeHtml(agentLabel)}${s.cwd ? ` • CWD: ${escapeHtml(s.cwd)}` : ''}</div>
+          <div class="item-sub" style="font-family:inherit;white-space:pre-wrap;">${escapeHtml(s.prompt)}</div>
+          ${s.lastRunAt ? `<div class="item-sub">Chạy gần nhất: ${timeAgo(s.lastRunAt)}${s.lastError ? ` • <span style="color:var(--red-text);">${escapeHtml(s.lastError)}</span>` : ''}</div>` : ''}
+          ${s.lastConversationId ? `<div class="item-sub"><a href="/c/${encodeURIComponent(s.lastConversationId)}?agent=${encodeURIComponent(s.agentId)}" style="color:var(--primary);text-decoration:none;font-weight:600;">↗ Xem hội thoại kết quả gần nhất</a></div>` : ''}
+        </div>
+        <div class="item-actions">
+          <button type="button" class="btn btn-primary btn-xs btn-cron-run">▶ Chạy ngay</button>
+          <button type="button" class="btn btn-secondary btn-xs btn-cron-toggle">${s.enabled ? 'Tắt' : 'Bật'}</button>
+          <button type="button" class="btn btn-danger btn-xs btn-cron-del">Xóa</button>
+        </div>
+      `;
+      row.querySelector('.btn-cron-run').addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        try {
+          await apiFetch(`/api/schedules/${encodeURIComponent(s.id)}/run`, { method: 'POST' });
+          showToast(`Đã kích hoạt chạy ngay lịch "${s.name}"!`, 'success');
+          await loadAndRenderSchedules();
+        } catch (err) {
+          showToast(err.message, 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+      row.querySelector('.btn-cron-toggle').addEventListener('click', async () => {
+        try {
+          await apiFetch(`/api/schedules/${encodeURIComponent(s.id)}`, { method: 'PATCH', body: { enabled: !s.enabled } });
+          await loadAndRenderSchedules();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+      row.querySelector('.btn-cron-del').addEventListener('click', async () => {
+        if (!confirm(`Xóa lịch tự động "${s.name}"?`)) return;
+        try {
+          await apiFetch(`/api/schedules/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
+          showToast('Đã xóa lịch tự động', 'info');
+          await loadAndRenderSchedules();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+      listEl.appendChild(row);
+    }
+  }
+
   // ============================================================
   // Common Event Listeners & Boot
   // ============================================================
@@ -877,6 +1146,42 @@
   }
 
   if (pageType === 'prompts') {
+    document.querySelectorAll('.sub-tab[data-ptab]').forEach((btn) => {
+      btn.addEventListener('click', () => setPromptsSubTab(btn.dataset.ptab));
+    });
+    $('cf-type')?.addEventListener('change', () => {
+      const t = $('cf-type').value;
+      $('cf-daily-wrap')?.classList.toggle('hidden', t !== 'daily');
+      $('cf-interval-wrap')?.classList.toggle('hidden', t !== 'interval');
+      $('cf-cron-wrap')?.classList.toggle('hidden', t !== 'cron');
+    });
+    $('btn-ref-cron')?.addEventListener('click', loadAndRenderSchedules);
+    $('cron-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await apiFetch('/api/schedules', {
+          method: 'POST',
+          body: {
+            name: $('cf-name').value.trim(),
+            agentId: $('cf-agent').value,
+            scheduleType: $('cf-type').value,
+            dailyTime: $('cf-daily').value,
+            intervalMinutes: Number($('cf-interval').value || 60),
+            cronExpr: $('cf-cron').value.trim(),
+            cwd: $('cf-cwd').value.trim(),
+            prompt: $('cf-prompt').value.trim(),
+            notifyOnFinish: $('cf-notify').checked,
+          },
+        });
+        $('cf-name').value = '';
+        $('cf-prompt').value = '';
+        showToast('Đã tạo lịch chạy AGY tự động!', 'success');
+        await loadAndRenderSchedules();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+
     $('pf-cancel')?.addEventListener('click', resetPromptForm);
     $('prompt-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -924,7 +1229,9 @@
       } else if (pageType === 'agents') {
         setAgentsTab(paramTab, false);
       } else if (pageType === 'prompts') {
-        await loadAndRenderPrompts();
+        populateCronAgentSelect();
+        if (qp.get('tab') === 'cron') setPromptsSubTab('cron');
+        await Promise.all([loadAndRenderPrompts(), loadAndRenderSchedules()]);
       }
     } catch (err) {
       showToast(err.message, 'error');

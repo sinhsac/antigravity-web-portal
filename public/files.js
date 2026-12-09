@@ -26,6 +26,8 @@
     wordWrap: false,
     shellHistory: [],
     shellHistoryIdx: -1,
+    gitStatus: null,
+    gitSelectedFile: '',
   };
 
   const els = {
@@ -38,6 +40,8 @@
     btnNewFolder: $('btn-new-folder'),
     btnNewFile: $('btn-new-file'),
     btnUpload: $('btn-upload'),
+    btnZipDir: $('btn-zip-dir'),
+    btnGitPanel: $('btn-git-panel'),
     btnChatCwd: $('btn-chat-cwd'),
     btnToggleShell: $('btn-toggle-shell'),
     btnMobileAdd: $('btn-mobile-add'),
@@ -118,6 +122,17 @@
     sheetBackdrop: $('fm-sheet-backdrop'),
     sheetTitle: $('fm-sheet-title'),
     sheetList: $('fm-sheet-list'),
+    gitModal: $('fm-git-modal'),
+    gitBackdrop: $('fm-git-backdrop'),
+    gitBranch: $('fm-git-branch'),
+    gitFiles: $('fm-git-files'),
+    gitDiffTitle: $('fm-git-diff-title'),
+    gitDiff: $('fm-git-diff'),
+    gitMsg: $('fm-git-msg'),
+    btnGitRefresh: $('btn-git-refresh'),
+    btnGitClose: $('btn-git-close'),
+    btnGitCommit: $('btn-git-commit'),
+    btnGitPush: $('btn-git-push'),
     toasts: $('fm-toasts'),
   };
 
@@ -444,6 +459,7 @@
       els.workspaces.querySelectorAll('.fm-nav-item').forEach((btn) => {
         btn.classList.toggle('active', btn.title === state.currentDir);
       });
+      refreshGitBadgeQuiet();
     } catch (err) {
       els.fileList.innerHTML = `<div class="fm-empty" style="color:var(--red-text);">Lỗi: ${escapeHtml(err.message)}</div>`;
     }
@@ -533,7 +549,7 @@
         </div>
         <div class="fm-row-actions">
           <button type="button" class="fm-row-act-btn fm-desktop-act btn-act-rename" title="Đổi tên">✎</button>
-          ${!entry.isDir ? '<button type="button" class="fm-row-act-btn fm-desktop-act btn-act-dl" title="Tải về">⬇</button>' : ''}
+          ${entry.isDir ? '<button type="button" class="fm-row-act-btn fm-desktop-act btn-act-zip" title="Nén &amp; tải thư mục (.zip)">📦</button>' : '<button type="button" class="fm-row-act-btn fm-desktop-act btn-act-dl" title="Tải về">⬇</button>'}
           <button type="button" class="fm-row-act-btn fm-desktop-act danger btn-act-del" title="Xóa">🗑</button>
           <button type="button" class="fm-row-act-btn fm-mobile-only btn-act-more" title="Thao tác">⋯</button>
         </div>
@@ -556,6 +572,10 @@
         e.stopPropagation();
         downloadFile(entry.path, entry.name);
       });
+      row.querySelector('.btn-act-zip')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        downloadFolderZip(entry.path, entry.name);
+      });
       row.querySelector('.btn-act-del')?.addEventListener('click', (e) => {
         e.stopPropagation();
         promptDelete(entry);
@@ -565,6 +585,7 @@
         const actions = [];
         if (entry.isDir) {
           actions.push({ icon: '📂', label: 'Mở thư mục', onClick: () => loadDirectory(entry.path) });
+          actions.push({ icon: '📦', label: 'Nén & tải thư mục (.zip)', onClick: () => downloadFolderZip(entry.path, entry.name) });
           actions.push({ icon: '💬', label: 'Mở Chat AGY tại đây', onClick: () => openInChat(entry.path) });
         } else {
           actions.push({ icon: '👁', label: 'Xem / Chỉnh sửa', onClick: () => openFile(entry.path, entry.name) });
@@ -850,21 +871,63 @@
     }
   }
 
+  function readBlobAsBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const str = String(reader.result || '');
+        const comma = str.indexOf(',');
+        resolve(comma >= 0 ? str.slice(comma + 1) : str);
+      };
+      reader.onerror = () => reject(new Error('Không thể đọc dữ liệu file'));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function uploadSingleFileChunked(file) {
+    const CHUNK_SIZE = 1024 * 1024; // 1 MB chunks
+    const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE));
+    const uploadId = `up-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+    for (let idx = 0; idx < totalChunks; idx++) {
+      const slice = file.slice(idx * CHUNK_SIZE, Math.min(file.size, (idx + 1) * CHUNK_SIZE));
+      const dataBase64 = await readBlobAsBase64(slice);
+      const pct = Math.round(((idx + 1) / totalChunks) * 100);
+      els.countLabel.textContent = `⬆ Đang tải "${file.name}": ${pct}% (${idx + 1}/${totalChunks})`;
+      await apiFetch('/api/system/file-upload-chunk', {
+        method: 'POST',
+        body: {
+          uploadId,
+          dir: state.currentDir,
+          filename: file.name,
+          chunkIndex: idx,
+          totalChunks,
+          dataBase64,
+          isChatAttachment: false,
+        },
+      });
+    }
+  }
+
   async function uploadFiles(fileList) {
     const files = Array.from(fileList || []);
     if (!files.length) return;
     let okCount = 0;
     for (const f of files) {
-      if (f.size > 15 * 1024 * 1024) {
-        showToast(`"${f.name}" lớn hơn 15MB, bỏ qua.`, 'error');
+      if (f.size > 512 * 1024 * 1024) {
+        showToast(`"${f.name}" lớn hơn giới hạn 512MB, bỏ qua.`, 'error');
         continue;
       }
       try {
-        const dataBase64 = await readFileAsBase64(f);
-        await apiFetch('/api/system/file-upload', {
-          method: 'POST',
-          body: { dir: state.currentDir, filename: f.name, dataBase64 },
-        });
+        if (f.size <= 2 * 1024 * 1024) {
+          const dataBase64 = await readFileAsBase64(f);
+          await apiFetch('/api/system/file-upload', {
+            method: 'POST',
+            body: { dir: state.currentDir, filename: f.name, dataBase64 },
+          });
+        } else {
+          await uploadSingleFileChunked(f);
+        }
         okCount++;
       } catch (err) {
         showToast(`Lỗi upload "${f.name}": ${err.message}`, 'error');
@@ -873,6 +936,177 @@
     if (okCount > 0) {
       showToast(`Đã upload thành công ${okCount} file!`, 'success');
       await loadDirectory(state.currentDir);
+    } else {
+      renderEntries();
+    }
+  }
+
+  async function downloadFolderZip(dirPath, dirName) {
+    const target = dirPath || state.currentDir;
+    const base = (dirName || target.split(/[/\\]/).filter(Boolean).pop() || 'folder') + '.zip';
+    showToast(`📦 Đang nén thư mục "${base}"...`, 'info');
+    try {
+      const headers = { Authorization: `Bearer ${state.token}` };
+      if (state.currentAgentId) headers['X-Agent-Id'] = state.currentAgentId;
+      const res = await fetch(`/api/system/folder-zip?path=${encodeURIComponent(target)}`, { headers });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.error || `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = base;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      showToast(`Đã tải "${base}" (${formatSize(blob.size)})!`, 'success');
+    } catch (err) {
+      showToast('Lỗi nén ZIP: ' + err.message, 'error');
+    }
+  }
+
+  // ============================================================
+  // Git Status, Unified Diff, Commit/Push & Discard Studio
+  // ============================================================
+
+  async function refreshGitBadgeQuiet() {
+    if (!els.btnGitPanel || !state.currentDir) return;
+    try {
+      const st = await apiFetch(`/api/system/git/status?cwd=${encodeURIComponent(state.currentDir)}`);
+      state.gitStatus = st;
+      if (!st.isRepo) {
+        els.btnGitPanel.textContent = '🌿 Git';
+      } else {
+        const n = (st.files || []).length;
+        els.btnGitPanel.textContent = n > 0 ? `🌿 Git (${n})` : `🌿 ${st.branch || 'Git'}`;
+      }
+    } catch {
+      els.btnGitPanel.textContent = '🌿 Git';
+    }
+  }
+
+  function renderColoredDiff(diffText) {
+    if (!diffText || !diffText.trim()) {
+      return '<span class="fm-muted-sm">(Không có khác biệt nội dung hoặc file nhị phân)</span>';
+    }
+    return diffText
+      .split('\n')
+      .map((line) => {
+        const safe = escapeHtml(line);
+        if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) {
+          return `<span class="diff-hunk">${safe}</span>`;
+        }
+        if (line.startsWith('+')) return `<span class="diff-add">${safe}</span>`;
+        if (line.startsWith('-')) return `<span class="diff-del">${safe}</span>`;
+        return `${safe}\n`;
+      })
+      .join('');
+  }
+
+  async function loadGitDiffForFile(relPath) {
+    state.gitSelectedFile = relPath || '';
+    els.gitFiles.querySelectorAll('.fm-git-item').forEach((el) => {
+      el.classList.toggle('active', el.dataset.path === state.gitSelectedFile);
+    });
+    els.gitDiffTitle.textContent = relPath ? `Diff: ${relPath}` : 'Diff toàn bộ working tree';
+    els.gitDiff.textContent = 'Đang tải diff...';
+    try {
+      const res = await apiFetch(
+        `/api/system/git/diff?cwd=${encodeURIComponent(state.currentDir)}&path=${encodeURIComponent(relPath || '')}`
+      );
+      els.gitDiff.innerHTML = renderColoredDiff(res.diff || '');
+    } catch (err) {
+      els.gitDiff.textContent = 'Lỗi tải diff: ' + err.message;
+    }
+  }
+
+  async function openGitModal() {
+    els.gitModal.classList.remove('hidden');
+    els.gitFiles.innerHTML = '<div class="fm-muted-sm" style="padding:10px;">Đang kiểm tra trạng thái Git...</div>';
+    els.gitDiff.innerHTML = '';
+    try {
+      const st = await apiFetch(`/api/system/git/status?cwd=${encodeURIComponent(state.currentDir)}`);
+      state.gitStatus = st;
+      if (!st.isRepo) {
+        els.gitBranch.textContent = 'Not a repo';
+        els.gitFiles.innerHTML = '<div class="fm-muted-sm" style="padding:12px;">Thư mục hiện tại không nằm trong Git repository.</div>';
+        els.gitDiffTitle.textContent = state.currentDir;
+        return;
+      }
+      const syncInfo = [st.ahead ? `↑${st.ahead}` : '', st.behind ? `↓${st.behind}` : ''].filter(Boolean).join(' ');
+      els.gitBranch.textContent = `${st.branch || 'HEAD'}${syncInfo ? ' ' + syncInfo : ''}`;
+      const files = st.files || [];
+      refreshGitBadgeQuiet();
+
+      if (!files.length) {
+        els.gitFiles.innerHTML = '<div class="fm-muted-sm" style="padding:12px;">✓ Working tree sạch (không có thay đổi).</div>';
+        els.gitDiffTitle.textContent = st.root;
+        els.gitDiff.innerHTML = '<span class="fm-muted-sm">Không có thay đổi chưa commit.</span>';
+        return;
+      }
+
+      els.gitFiles.innerHTML = '';
+      for (const f of files) {
+        const item = document.createElement('div');
+        item.className = 'fm-git-item';
+        item.dataset.path = f.path;
+        item.innerHTML = `
+          <span class="fm-git-st">${escapeHtml(f.status)}</span>
+          <span class="fm-git-path" title="${escapeHtml(f.path)}">${escapeHtml(f.path)}</span>
+          <button type="button" class="fm-btn fm-btn-ghost fm-btn-xs btn-git-discard" title="Hoàn tác thay đổi file này">↩</button>
+        `;
+        item.addEventListener('click', (e) => {
+          if (e.target.closest('.btn-git-discard')) return;
+          loadGitDiffForFile(f.path);
+        });
+        item.querySelector('.btn-git-discard').addEventListener('click', async (e) => {
+          e.stopPropagation();
+          if (!confirm(`Hoàn tác toàn bộ thay đổi chưa lưu của "${f.path}"? Hành động này không thể khôi phục!`)) return;
+          try {
+            await apiFetch('/api/system/git/discard', {
+              method: 'POST',
+              body: { cwd: state.currentDir, path: f.path },
+            });
+            showToast(`Đã hoàn tác "${f.path}"`, 'info');
+            await openGitModal();
+            await loadDirectory(state.currentDir);
+          } catch (err) {
+            showToast('Lỗi hoàn tác: ' + err.message, 'error');
+          }
+        });
+        els.gitFiles.appendChild(item);
+      }
+      await loadGitDiffForFile(files[0].path);
+    } catch (err) {
+      els.gitFiles.innerHTML = `<div class="fm-muted-sm" style="padding:12px;color:var(--red-text);">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  async function runGitCommit(push = false) {
+    const message = els.gitMsg.value.trim();
+    if (!message) {
+      showToast('Hãy nhập nội dung commit message.', 'error');
+      els.gitMsg.focus();
+      return;
+    }
+    els.btnGitCommit.disabled = true;
+    els.btnGitPush.disabled = true;
+    try {
+      const res = await apiFetch('/api/system/git/commit', {
+        method: 'POST',
+        body: { cwd: state.currentDir, message, push },
+      });
+      els.gitMsg.value = '';
+      showToast(push ? 'Đã Commit & Push thành công!' : 'Đã Commit thành công!', 'success');
+      if (res.output) els.gitDiff.textContent = res.output;
+      await openGitModal();
+      await loadDirectory(state.currentDir);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      els.btnGitCommit.disabled = false;
+      els.btnGitPush.disabled = false;
     }
   }
 
@@ -991,12 +1225,21 @@
     els.uploadInput.value = '';
   });
   els.btnChatCwd.addEventListener('click', () => openInChat(state.currentDir));
+  els.btnZipDir?.addEventListener('click', () => downloadFolderZip(state.currentDir));
+  els.btnGitPanel?.addEventListener('click', openGitModal);
+  els.btnGitClose?.addEventListener('click', () => els.gitModal.classList.add('hidden'));
+  els.gitBackdrop?.addEventListener('click', () => els.gitModal.classList.add('hidden'));
+  els.btnGitRefresh?.addEventListener('click', openGitModal);
+  els.btnGitCommit?.addEventListener('click', () => runGitCommit(false));
+  els.btnGitPush?.addEventListener('click', () => runGitCommit(true));
 
   els.btnMobileAdd.addEventListener('click', () => {
     openSheet(`Thư mục: ${state.currentDir.split(/[/\\]/).filter(Boolean).pop() || '/'}`, [
       { icon: '📁', label: 'Tạo thư mục mới', onClick: promptNewFolder },
       { icon: '📄', label: 'Tạo file mới', onClick: promptNewFile },
-      { icon: '⬆', label: 'Upload file lên đây', onClick: () => els.uploadInput.click() },
+      { icon: '⬆', label: 'Upload file lớn (tối đa 512MB)', onClick: () => els.uploadInput.click() },
+      { icon: '📦', label: 'Nén & tải thư mục hiện tại (.zip)', onClick: () => downloadFolderZip(state.currentDir) },
+      { icon: '🌿', label: 'Xem Git Status / Diff / Commit', onClick: openGitModal },
       { icon: '💬', label: 'Mở Chat AGY tại thư mục này', onClick: () => openInChat(state.currentDir) },
     ]);
   });

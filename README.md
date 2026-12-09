@@ -14,7 +14,8 @@ A self-hosted, mobile-first web chat and remote machine control portal for **Ant
 
 - **Real-Time Streaming Chat with Rich AGY Cards**
   - Streams Markdown responses with syntax-highlighted code blocks, **1-click Copy full AI reply**, and **Export Conversation to Markdown (`.md`)**.
-  - **File & Image Attachments (`📎` / `Ctrl+V` Paste)**: upload screenshots, logs, or source files (up to 15MB) directly to the selected machine (`local` or remote PC) so `agy` can inspect them immediately.
+  - **File & Image Attachments (`📎` / `Ctrl+V` Paste)**: upload screenshots, logs, or large files (chunked up to 128MB in Chat / 512MB in File Manager) directly to the selected machine (`local` or remote PC) so `agy` can inspect them immediately.
+  - **Prompt Queue & Scheduled AGY Cron Jobs**: queue follow-up prompts (`⏳`) while `agy` is actively streaming so turns chain automatically, or schedule recurring Cron / Daily / Interval tasks on `/prompts` targeting `local` or any remote PC Agent.
   - **Customizable Quick Prompts**: add/remove reusable prompt templates via modal (`✎ Tùy biến`), persisted locally and synced to cloud metadata.
   - **Command Execution Cards (`run_command`)**: displays an always-visible `$ <command>` preview, exit code badge, duration, and expandable stdout/stderr.
   - **Live Step Checklists (`update_steps`)**: renders an interactive progress bar and status checklist (`done`, `in_progress`, `pending`, `failed`, `skipped`) updated in place.
@@ -27,15 +28,15 @@ A self-hosted, mobile-first web chat and remote machine control portal for **Ant
 - **Remote PC Agents over WebSocket (`/agent/ws`)**
   - Connect any home or office PC (Windows, macOS, or Linux) running `agy` to your central web portal over outbound TLS WebSocket — **no port forwarding or public IP required**.
   - Switch between the central `Local Server` and any connected remote PC directly from the web UI; chat history, workspaces, models, Quick Shell, File Browser (View/Edit/Upload/Download), and Chat Attachments automatically route to the selected machine.
-  - **Standalone Cross-Platform Client (`agent-client/`)**: prebuilt native binaries (**Windows `.exe`**, **macOS `.app`**, **Linux binary**) via GitHub Releases — runs silently in the **System Tray / Menu Bar** with one-click **Start with OS** autostart (Windows Registry, macOS LaunchAgent, Linux Desktop/systemd), **automatic GitHub Release update checker**, dynamic status icon, built-in local dashboard (`http://127.0.0.1:43120`), rotating Event Logs (`~/.myai-agent/events.log`), and automatic `--headless` mode for Linux servers.
+  - **Standalone Cross-Platform Client (`agent-client/`)**: prebuilt native binaries (**Windows `.exe`**, **macOS `.app`**, **Linux x64 & ARM64 binaries**) via GitHub Releases — runs silently in the **System Tray / Menu Bar** with **1-click Remote Self-Update (SHA-256 verified)**, **Start with OS** autostart (Windows Registry, macOS LaunchAgent, Linux Desktop/systemd), **HTTP Localhost Port Preview Tunnel (`/preview/:agentId/:port/*`)**, hardened local dashboard (`http://127.0.0.1:43120` with CSRF & DNS-rebinding guards), rotating Event Logs (`~/.myai-agent/events.log`), and automatic `--headless` mode for Linux servers.
 - **Multi-User Ready & Revocable Agent Keys**
   - Authenticates against `AUTH_API_BASE` (`/login`, `/me`, `/logout`) via [php-mongo-jwt-api](https://github.com/sinhsac/php-mongo-jwt-api).
   - **Central server (`local`) is always strictly `admin`-only** ([`src/auth.js`](src/auth.js)).
   - Generate per-PC revocable **Agent Keys (`agyk_...`, SHA-256 hashed)** in the web UI or pair directly from the PC Tray Dashboard using `hotrogiaiphapso.info` credentials (`POST /api/agent-keys/pair`).
   - Set `ALLOW_REMOTE_USERS=true` in `.env` to let other users sign in and control **only** their own paired PCs (strict owner isolation).
 - **Dedicated Full-Page File Manager (`/files`) & Mobile-First iOS Safari PWA**
-  - **Standalone File Manager Page (`/files`)**: 2-pane IDE-style workspace on Desktop & native single-column Files app on iPhone Safari — supports **Local Server & Remote PC Agents**, clickable breadcrumbs, Workspaces & Quick Bookmarks, recursive search (`🔍 Tìm sâu`), drag-and-drop multi-file Upload, Download, **Create Folder / New File / Rename / Delete**, syntax-highlighted Code Viewer, inline **Image & Markdown Preview**, full **Code Editor (`Ctrl/Cmd+S`)**, embedded **Quick Shell**, and 1-click **"💬 Hỏi AGY"** jump to chat.
-  - **Quick Terminal (`>_ Shell`)** or inline `/sh <command>`, **System & AGY Quota Panel**, and **Agent Event Logs**.
+  - **Standalone File Manager Page (`/files`)**: 2-pane IDE-style workspace on Desktop & native single-column Files app on iPhone Safari — supports **Local Server & Remote PC Agents**, clickable breadcrumbs, Workspaces & Quick Bookmarks, recursive search (`🔍 Tìm sâu`), **chunked multi-file Upload (up to 512MB)**, streaming Download, **Download Folder as `.zip` (`📦 Tải ZIP`)**, **built-in Git Status / Unified Diff / Commit & Push / Discard Studio (`🌿 Git`)**, **Create Folder / New File / Rename / Delete**, syntax-highlighted Code Viewer, inline **Image & Markdown Preview**, full **Code Editor (`Ctrl/Cmd+S`)**, embedded **Quick Shell**, and 1-click **"💬 Hỏi AGY"** jump to chat.
+  - **Interactive Live PTY Web Terminal (`⚡ Live PTY` via `xterm.js`)** + Quick Command mode (`>_ Quick Cmd`) or inline `/sh <command>`, **System & AGY Quota Panel**, and **Agent Event Logs**.
   - Crisp light theme (with optional dark toggle), iOS Safari `visualViewport` keyboard pinning, swipe gestures, bottom sheets, and installable PWA (`manifest.webmanifest`).
 
 ---
@@ -75,7 +76,8 @@ Prebuilt native executables (no Python installation required) are built automati
 | --- | --- | --- |
 | **Windows (x64)** | `MyAI-Agent-windows-x64.exe` | Double-click to run silently in the Windows System Tray |
 | **macOS (Apple Silicon)** | `MyAI-Agent-macos-arm64.zip` (`MyAI-Agent.app`) | Runs cleanly in the macOS Menu Bar (`LSUIElement=true`) |
-| **Linux (x64)** | `MyAI-Agent-linux-x64.tar.gz` (`MyAI-Agent`) | System Tray on desktop or automatic `--headless` on servers |
+| **Linux (x64)** | `MyAI-Agent-linux-x64.tar.gz` (`MyAI-Agent`) | Baseline `x86-64` (no AVX2 required) — System Tray or `--headless` |
+| **Linux (ARM64)** | `MyAI-Agent-linux-arm64.tar.gz` (`MyAI-Agent`) | Raspberry Pi, Orange Pi & ARM64 Linux servers |
 
 ### Pairing a PC Agent in 30 Seconds
 1. Make sure **Antigravity CLI (`agy`)** is installed and signed in on your PC.

@@ -2344,3 +2344,66 @@ body.keyboard-open .composer-wrap {
   .toast-container { left: 12px; right: 12px; top: calc(12px + env(safe-area-inset-top)); }
   .toast { text-align: center; border-radius: 12px; }
 }
+
+/* LIVE PTY XTERM & PROMPT QUEUE BAR */
+.term-mode-switch {
+  display: inline-flex;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+.term-mode-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.term-mode-btn.active {
+  background: var(--primary);
+  color: #ffffff;
+}
+.xterm-container {
+  flex: 1;
+  min-height: 0;
+  background: #0d1117;
+  padding: 6px 8px;
+  overflow: hidden;
+}
+.xterm-container .xterm {
+  height: 100%;
+}
+.prompt-queue-bar {
+  max-width: 840px;
+  margin: 0 auto 7px;
+  padding: 7px 11px;
+  border-radius: 12px;
+  background: rgba(37, 99, 235, 0.08);
+  border: 1px solid rgba(37, 99, 235, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+}
+.queue-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.queue-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.btn-circle-send.is-queue-mode {
+  background: #d97706;
+}

@@ -1,8 +1,10 @@
 'use strict';
 
+const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const express = require('express');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
@@ -11,9 +13,11 @@ const auth = require('./src/auth');
 const cloudSync = require('./src/cloudSync');
 const agyService = require('./src/agyService');
 const systemService = require('./src/systemService');
+const systemExtService = require('./src/systemExtService');
 const agentKeyStore = require('./src/agentKeyStore');
 const agentHub = require('./src/agentHub');
 const notifyService = require('./src/notifyService');
+const queueAndCron = require('./src/queueAndCronService');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -39,7 +43,11 @@ app.use((_req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: '22mb' }));
+app.use('/preview', express.raw({ type: '*/*', limit: '16mb' }));
+app.use((req, res, next) => {
+  if (req.path.startsWith('/preview/')) return next();
+  return express.json({ limit: '22mb' })(req, res, next);
+});
 
 // Strict rate limit on login & pairing endpoints
 const loginLimiter = rateLimit({
@@ -243,6 +251,61 @@ app.get('/api/agents', auth.requireAuth, (req, res) => {
     allowRemoteUsers: config.allowRemoteUsers,
     isAdmin,
   });
+});
+
+// Cached GitHub latest release info (15 min) for Remote Agent 1-Click Update badges
+let releaseCache = { data: null, expiresAt: 0 };
+
+app.get('/api/agents/release-info', auth.requireAuth, async (req, res) => {
+  const force = req.query.force === '1';
+  const now = Date.now();
+  if (!force && releaseCache.data && releaseCache.expiresAt > now) {
+    return res.json(releaseCache.data);
+  }
+  try {
+    const ghRes = await fetch('https://api.github.com/repos/sinhsac/antigravity-web-portal/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'MyAI-Portal/1.3.0' },
+      signal: AbortSignal.timeout(8000),
+    });
+    const body = await ghRes.json().catch(() => ({}));
+    const info = {
+      latestVersion: String(body.tag_name || 'v1.3.0'),
+      releaseUrl: String(body.html_url || 'https://github.com/sinhsac/antigravity-web-portal/releases/latest'),
+      publishedAt: String(body.published_at || ''),
+      notesPreview: String(body.body || '').slice(0, 800),
+    };
+    releaseCache = { data: info, expiresAt: now + 15 * 60 * 1000 };
+    res.json(info);
+  } catch (err) {
+    res.json({
+      latestVersion: releaseCache.data?.latestVersion || 'v1.3.0',
+      releaseUrl: 'https://github.com/sinhsac/antigravity-web-portal/releases/latest',
+      error: err.message,
+    });
+  }
+});
+
+app.post('/api/agents/self-update', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  if (target.type === 'local') {
+    return res.status(400).json({ error: 'Local Server được cập nhật qua git pull / PM2, tính năng tự cập nhật binary dành cho Remote PC Agents.' });
+  }
+  try {
+    const result = await agentHub.callRpc(target.id, 'self_update', { force: Boolean(req.body?.force) }, 110000);
+    agentHub.recordEvent({
+      level: 'info',
+      agentId: target.id,
+      agentName: target.agent.name,
+      ownerUserId: target.agent.ownerUserId,
+      ownerUsername: target.agent.ownerUsername,
+      action: 'remote_self_update',
+      message: result?.message || `Kích hoạt tự cập nhật từ xa lên ${result?.targetVersion || 'bản mới'}`,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
 });
 
 app.get('/api/agents/events', auth.requireAuth, async (req, res) => {
@@ -971,6 +1034,96 @@ app.get('/api/chat/active', auth.requireAuth, (req, res) => {
 });
 
 // ============================================================
+// Prompt Queue & Scheduled AGY Cron Jobs
+// ============================================================
+
+app.get('/api/chat/queue', auth.requireAuth, (req, res) => {
+  const agentId = String(req.query.agentId || getRequestedAgentId(req) || '');
+  const conversationId = String(req.query.conversationId || '');
+  res.json({
+    items: queueAndCron.listQueuedPrompts(req.user, { agentId, conversationId }),
+  });
+});
+
+app.post('/api/chat/queue', auth.requireAuth, (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const item = queueAndCron.enqueuePrompt({
+      user: req.user,
+      authToken: req.authToken,
+      agentId: target.id,
+      conversationId: req.body?.conversationId || '',
+      runId: req.body?.runId || '',
+      prompt: req.body?.prompt || '',
+      model: req.body?.model || '',
+      mode: req.body?.mode || '',
+      effort: req.body?.effort || '',
+      cwd: req.body?.cwd || '',
+    });
+    res.status(201).json({ item });
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/chat/queue/:id', auth.requireAuth, (req, res) => {
+  try {
+    const removed = queueAndCron.removeQueuedPrompt(req.params.id, req.user);
+    res.json({ removed });
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.post('/api/chat/queue/clear', auth.requireAuth, (req, res) => {
+  const agentId = String(req.body?.agentId || getRequestedAgentId(req) || '');
+  const conversationId = String(req.body?.conversationId || '');
+  const removed = queueAndCron.clearQueuedPromptsForConversation(req.user, { agentId, conversationId });
+  res.json({ removed });
+});
+
+app.get('/api/schedules', auth.requireAuth, (req, res) => {
+  res.json({ schedules: queueAndCron.listSchedulesForUser(req.user) });
+});
+
+app.post('/api/schedules', auth.requireAuth, (req, res) => {
+  try {
+    const schedule = queueAndCron.createSchedule(req.user, req.body || {});
+    res.status(201).json({ schedule });
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.patch('/api/schedules/:id', auth.requireAuth, (req, res) => {
+  try {
+    const schedule = queueAndCron.updateSchedule(req.params.id, req.user, req.body || {});
+    res.json({ schedule });
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/schedules/:id', auth.requireAuth, (req, res) => {
+  try {
+    const deleted = queueAndCron.deleteSchedule(req.params.id, req.user);
+    res.json({ deleted });
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.post('/api/schedules/:id/run', auth.requireAuth, async (req, res) => {
+  try {
+    const result = await queueAndCron.runScheduleNow(req.params.id, req.user);
+    res.json(result);
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+// ============================================================
 // Direct Machine Interaction: System Stats, Quick Shell, Files (Agent-Aware)
 // ============================================================
 
@@ -1086,24 +1239,448 @@ app.post('/api/system/file-upload', auth.requireAuth, async (req, res) => {
   }
 });
 
+app.post('/api/system/file-upload-chunk', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const { uploadId, dir, filename, chunkIndex, totalChunks, dataBase64, isChatAttachment } = req.body || {};
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(
+        target.id,
+        'upload_file_chunk',
+        {
+          uploadId,
+          targetDir: dir || target.agent.defaultCwd || '',
+          filename,
+          chunkIndex,
+          totalChunks,
+          dataBase64,
+          isChatAttachment: Boolean(isChatAttachment),
+        },
+        45000
+      );
+      return res.status(data.done ? 201 : 200).json(data);
+    }
+    const data = systemExtService.saveUploadedFileChunk({
+      uploadId,
+      targetDir: dir || config.defaultCwd,
+      filename,
+      chunkIndex,
+      totalChunks,
+      dataBase64,
+      isChatAttachment: Boolean(isChatAttachment),
+    });
+    res.status(data.done ? 201 : 200).json(data);
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
 app.get('/api/system/file-download', auth.requireAuth, async (req, res) => {
   const target = resolveTargetAgent(req, res);
   if (!target) return;
   try {
     const filePath = String(req.query.path || '');
     if (target.type === 'remote') {
-      const data = await agentHub.callRpc(target.id, 'download_file', { path: filePath }, 30000);
-      const buf = Buffer.from(String(data.dataBase64 || ''), 'base64');
-      res.setHeader('Content-Type', 'application/octet-stream');
-      res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(data.filename || 'file')}"`);
-      return res.send(buf);
+      // Stream in 1MB chunks via read_file_chunk RPC (with fallback to download_file for v1.2.x agents)
+      try {
+        let offset = 0;
+        const chunkLen = 1024 * 1024;
+        let headersSent = false;
+        while (true) {
+          const part = await agentHub.callRpc(target.id, 'read_file_chunk', { path: filePath, offset, length: chunkLen }, 30000);
+          const buf = Buffer.from(String(part.dataBase64 || ''), 'base64');
+          if (!headersSent) {
+            headersSent = true;
+            res.setHeader('Content-Type', 'application/octet-stream');
+            if (typeof part.totalSize === 'number') res.setHeader('Content-Length', String(part.totalSize));
+            res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(part.filename || 'file')}"`);
+          }
+          if (buf.length > 0) res.write(buf);
+          offset += buf.length;
+          if (part.eof || buf.length === 0) break;
+        }
+        return res.end();
+      } catch (chunkErr) {
+        if (!String(chunkErr.message || '').includes('Unsupported RPC method')) {
+          throw chunkErr;
+        }
+        const data = await agentHub.callRpc(target.id, 'download_file', { path: filePath }, 30000);
+        const buf = Buffer.from(String(data.dataBase64 || ''), 'base64');
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(data.filename || 'file')}"`);
+        return res.send(buf);
+      }
     }
-    const file = systemService.readFileForDownload(filePath);
+
+    const resolved = path.resolve(filePath);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+      return res.status(404).json({ error: 'File không tồn tại.' });
+    }
+    const stat = fs.statSync(resolved);
     res.setHeader('Content-Type', 'application/octet-stream');
-    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(file.filename)}"`);
-    return res.send(file.buffer);
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(path.basename(resolved))}"`);
+    const stream = fs.createReadStream(resolved);
+    stream.on('error', (err) => {
+      if (!res.headersSent) res.status(500).json({ error: err.message });
+      else res.destroy();
+    });
+    return stream.pipe(res);
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(err.statusCode || 400).json({ error: err.message });
+    } else {
+      res.end();
+    }
+  }
+});
+
+app.get('/api/system/folder-zip', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  const dirPath = String(req.query.path || '');
+  try {
+    if (target.type === 'remote') {
+      const zipInfo = await agentHub.callRpc(target.id, 'create_folder_zip', { path: dirPath }, 60000);
+      try {
+        res.setHeader('Content-Type', 'application/zip');
+        if (typeof zipInfo.size === 'number') res.setHeader('Content-Length', String(zipInfo.size));
+        res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(zipInfo.filename || 'folder.zip')}"`);
+        let offset = 0;
+        const chunkLen = 1024 * 1024;
+        while (true) {
+          const part = await agentHub.callRpc(
+            target.id,
+            'read_file_chunk',
+            { path: zipInfo.zipPath, offset, length: chunkLen },
+            30000
+          );
+          const buf = Buffer.from(String(part.dataBase64 || ''), 'base64');
+          if (buf.length > 0) res.write(buf);
+          offset += buf.length;
+          if (part.eof || buf.length === 0) break;
+        }
+        return res.end();
+      } finally {
+        agentHub.callRpc(target.id, 'cleanup_temp_file', { path: zipInfo.zipPath }, 10000).catch(() => {});
+      }
+    }
+
+    const built = systemExtService.buildZipBufferFromDir(dirPath || config.defaultCwd);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Length', String(built.buffer.length));
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(built.filename)}"`);
+    return res.send(built.buffer);
+  } catch (err) {
+    if (!res.headersSent) res.status(err.statusCode || 400).json({ error: err.message });
+    else res.end();
+  }
+});
+
+// ============================================================
+// Git Status, Unified Diff, Commit/Push & Safe Discard
+// ============================================================
+
+app.get('/api/system/git/status', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const cwd = String(req.query.cwd || '');
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(target.id, 'git_status', { cwd }, 15000);
+      return res.json(data);
+    }
+    res.json(await systemExtService.gitStatus(cwd || config.defaultCwd));
   } catch (err) {
     res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.get('/api/system/git/diff', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const cwd = String(req.query.cwd || '');
+    const filePath = String(req.query.path || '');
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(target.id, 'git_diff', { cwd, path: filePath }, 20000);
+      return res.json(data);
+    }
+    res.json(await systemExtService.gitDiff(cwd || config.defaultCwd, filePath));
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.post('/api/system/git/commit', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const { cwd, message, files, push } = req.body || {};
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(
+        target.id,
+        'git_commit',
+        { cwd, message, files, push: Boolean(push) },
+        50000
+      );
+      return res.json(data);
+    }
+    res.json(await systemExtService.gitCommit(cwd || config.defaultCwd, { message, files, push: Boolean(push) }));
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.post('/api/system/git/discard', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const { cwd, path: filePath } = req.body || {};
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(target.id, 'git_discard', { cwd, path: filePath }, 15000);
+      return res.json(data);
+    }
+    res.json(await systemExtService.gitDiscard(cwd || config.defaultCwd, filePath));
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+// ============================================================
+// Interactive Live PTY Terminal (SSE Output + Fast HTTP Input)
+// ============================================================
+
+app.post('/api/terminal/open', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const { cwd, cols, rows } = req.body || {};
+    const sessionId = crypto.randomUUID();
+    if (target.type === 'remote') {
+      const data = await agentHub.openRemotePtySession(target.id, {
+        sessionId,
+        cwd: cwd || target.agent.defaultCwd || '',
+        cols: Number(cols || 100),
+        rows: Number(rows || 28),
+      });
+      return res.status(201).json(data);
+    }
+    const data = systemExtService.openLocalPtySession({
+      sessionId,
+      cwd: cwd || config.defaultCwd,
+      cols: Number(cols || 100),
+      rows: Number(rows || 28),
+    });
+    res.status(201).json(data);
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.get('/api/terminal/stream', auth.requireAuth, (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  const sessionId = String(req.query.sessionId || '').trim();
+  if (!sessionId) return res.status(400).json({ error: 'Thiếu sessionId.' });
+
+  pipeSubscriberToSse(res, (listener) => {
+    if (target.type === 'remote') {
+      return agentHub.subscribeRemotePty(target.id, sessionId, (entry) => {
+        listener(entry);
+        if (entry.event === 'exit') listener({ event: 'done', payload: entry.payload });
+      });
+    }
+    return systemExtService.subscribeLocalPty(sessionId, (entry) => {
+      listener(entry);
+      if (entry.event === 'exit') listener({ event: 'done', payload: entry.payload });
+    });
+  });
+});
+
+app.post('/api/terminal/input', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const { sessionId, dataBase64 } = req.body || {};
+    if (target.type === 'remote') {
+      return res.json(await agentHub.writeRemotePty(target.id, String(sessionId || ''), String(dataBase64 || '')));
+    }
+    res.json(systemExtService.writeLocalPty(String(sessionId || ''), String(dataBase64 || '')));
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.post('/api/terminal/resize', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const { sessionId, cols, rows } = req.body || {};
+    if (target.type === 'remote') {
+      return res.json(await agentHub.resizeRemotePty(target.id, String(sessionId || ''), Number(cols || 100), Number(rows || 28)));
+    }
+    res.json(systemExtService.resizeLocalPty(String(sessionId || ''), Number(cols || 100), Number(rows || 28)));
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.post('/api/terminal/close', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const { sessionId } = req.body || {};
+    if (target.type === 'remote') {
+      return res.json(await agentHub.closeRemotePtySession(target.id, String(sessionId || '')));
+    }
+    res.json(systemExtService.closeLocalPtySession(String(sessionId || '')));
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+// ============================================================
+// Localhost HTTP Port Preview Tunnel (/preview/:agentId/:port/*)
+// ============================================================
+
+function parseCookies(cookieHeader) {
+  const out = {};
+  for (const part of String(cookieHeader || '').split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0) {
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      try {
+        out[k] = decodeURIComponent(v);
+      } catch {
+        out[k] = v;
+      }
+    }
+  }
+  return out;
+}
+
+app.post('/api/preview/session', auth.requireAuth, (req, res) => {
+  const isSecure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.setHeader(
+    'Set-Cookie',
+    `myai_preview_jwt=${encodeURIComponent(req.authToken)}; Path=/preview; HttpOnly; SameSite=Lax; Max-Age=14400${isSecure ? '; Secure' : ''}`
+  );
+  res.json({ ok: true });
+});
+
+app.all(['/preview/:agentId/:port', '/preview/:agentId/:port/*'], async (req, res) => {
+  const agentId = String(req.params.agentId || '').trim();
+  const port = Number(req.params.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return res.status(400).send('Cổng (port) không hợp lệ (1-65535).');
+  }
+
+  // Bootstrap preview cookie if opened with ?__myai_token=<jwt> and redirect cleanly
+  if (typeof req.query?.__myai_token === 'string' && req.query.__myai_token.length > 16) {
+    const tok = req.query.__myai_token.trim();
+    const chk = await auth.verifyToken(tok);
+    if (!chk.valid) {
+      return res.status(401).send('Phiên đăng nhập không hợp lệ hoặc đã hết hạn.');
+    }
+    const isSecure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+    res.setHeader(
+      'Set-Cookie',
+      `myai_preview_jwt=${encodeURIComponent(tok)}; Path=/preview; HttpOnly; SameSite=Lax; Max-Age=14400${isSecure ? '; Secure' : ''}`
+    );
+    const cleanUrl = new URL(req.originalUrl, 'http://localhost');
+    cleanUrl.searchParams.delete('__myai_token');
+    return res.redirect(302, cleanUrl.pathname + cleanUrl.search);
+  }
+
+  const cookies = parseCookies(req.headers.cookie);
+  const token = auth.extractBearerToken(req) || cookies.myai_preview_jwt || '';
+  const check = await auth.verifyToken(token);
+  if (!check.valid) {
+    return res.status(401).send('Chưa xác thực phiên Preview. Hãy mở cổng từ giao diện MyAI Web Portal.');
+  }
+
+  const user = check.user;
+  if (agentId === 'local') {
+    if (!auth.isAdminUser(user)) {
+      return res.status(403).send('Chỉ admin được xem cổng localhost trên Local Server.');
+    }
+  } else {
+    const remote = agentHub.getAgentForUser(agentId, user);
+    if (!remote) {
+      return res.status(503).send('PC Agent hiện đang offline hoặc bạn không có quyền truy cập.');
+    }
+  }
+
+  const prefix = `/preview/${encodeURIComponent(agentId)}/${port}`;
+  const rawOriginal = req.originalUrl || req.url || prefix;
+  let targetPath = rawOriginal.startsWith(prefix) ? rawOriginal.slice(prefix.length) : req.url.replace(/^\/preview\/[^/]+\/\d+/, '');
+  if (!targetPath) {
+    // Ensure trailing slash on root so relative CSS/JS assets resolve inside /preview/:agentId/:port/
+    return res.redirect(302, `${prefix}/`);
+  }
+  if (!targetPath.startsWith('/')) targetPath = '/' + targetPath;
+
+  const bodyBuf = Buffer.isBuffer(req.body) && req.body.length > 0 ? req.body : null;
+
+  try {
+    let upstream;
+    if (agentId === 'local') {
+      upstream = await systemExtService.proxyLocalHttp({
+        port,
+        method: req.method,
+        path: targetPath,
+        headers: req.headers,
+        bodyBuffer: bodyBuf,
+      });
+    } else {
+      const rpcRes = await agentHub.callRpc(
+        agentId,
+        'proxy_http',
+        {
+          port,
+          method: req.method,
+          path: targetPath,
+          headers: req.headers,
+          bodyBase64: bodyBuf ? bodyBuf.toString('base64') : '',
+        },
+        30000
+      );
+      upstream = {
+        status: Number(rpcRes.status || 200),
+        headers: rpcRes.headers || {},
+        bodyBuffer: Buffer.from(String(rpcRes.bodyBase64 || ''), 'base64'),
+      };
+    }
+
+    // Relax Portal's strict CSP for previewed user applications while preventing framing outside self
+    res.removeHeader('Content-Security-Policy');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+
+    for (const [hk, hv] of Object.entries(upstream.headers || {})) {
+      const lk = hk.toLowerCase();
+      if (lk === 'content-length' || lk === 'content-security-policy' || lk === 'x-frame-options') continue;
+      if (lk === 'location' && typeof hv === 'string' && hv.startsWith('/')) {
+        res.setHeader(hk, `${prefix}${hv}`);
+      } else {
+        res.setHeader(hk, hv);
+      }
+    }
+
+    let outBody = upstream.bodyBuffer;
+    const ctype = String(upstream.headers?.['content-type'] || upstream.headers?.['Content-Type'] || '').toLowerCase();
+    if (ctype.includes('text/html') && outBody.length < 4 * 1024 * 1024) {
+      // Rewrite root-absolute asset attributes (href="/...", src="/...", action="/...") so SPAs work under /preview/:agentId/:port
+      let html = outBody.toString('utf8');
+      html = html.replace(/\b(href|src|action)=(["'])\/(?!\/|preview\/)/gi, `$1=$2${prefix}/`);
+      outBody = Buffer.from(html, 'utf8');
+    }
+
+    res.status(upstream.status || 200).send(outBody);
+  } catch (err) {
+    res.status(502).send(`Lỗi kết nối tới 127.0.0.1:${port} (${agentId}): ${err.message}`);
   }
 });
 
@@ -1227,9 +1804,10 @@ app.get('*', (_req, res) => {
   res.sendFile(path.join(publicDir, 'index.html'));
 });
 
-// Create HTTP server & attach WebSocket Agent Hub at /agent/ws
+// Create HTTP server, attach WebSocket Agent Hub at /agent/ws & start Queue/Cron Engine
 const server = http.createServer(app);
 agentHub.attachWebSocketServer(server);
+queueAndCron.initQueueAndCronEngine();
 
 server.listen(config.port, config.host, () => {
   console.log(`[myai] Listening on http://${config.host}:${config.port} (WS Hub: /agent/ws)`);

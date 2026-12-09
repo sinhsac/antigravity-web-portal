@@ -8,7 +8,8 @@ Tải bản build sẵn mới nhất tại **[GitHub Releases](https://github.co
 
 - **Windows (x64)**: `MyAI-Agent-windows-x64.exe` — nhấp đúp chạy thẳng, tự ẩn vào System Tray (không hiện cửa sổ console).
 - **macOS (Apple Silicon)**: `MyAI-Agent-macos-arm64.zip` — giải nén ra `MyAI-Agent.app`, kéo vào `Applications` và mở (chạy gọn trên thanh Menu Bar).
-- **Linux (x64)**: `MyAI-Agent-linux-x64.tar.gz` — giải nén chạy `./MyAI-Agent` (có System Tray trên desktop hoặc tự động `--headless` trên server).
+- **Linux (x64 — tương thích mọi CPU 64-bit, không cần AVX2)**: `MyAI-Agent-linux-x64.tar.gz` — giải nén chạy `./MyAI-Agent` (có System Tray trên desktop hoặc tự động `--headless` trên server).
+- **Linux (ARM64 — Raspberry Pi / VPS ARM)**: `MyAI-Agent-linux-arm64.tar.gz` — giải nén chạy `./MyAI-Agent`.
 
 ## Khởi động cùng hệ điều hành (Start with OS)
 Tích hợp sẵn ngay trong file `.exe` / `.app` / Linux binary (không cần quyền Admin/root):

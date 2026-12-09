@@ -17,7 +17,8 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <link id="hljs-theme" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github.min.css" />
-  <link rel="stylesheet" href="/styles.css?v=20261209-8" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css" />
+  <link rel="stylesheet" href="/styles.css?v=20261209-9" />
 </head>
 <body>
   <!-- LOGIN SCREEN -->
@@ -259,24 +260,28 @@
 
       <button id="btn-scroll-bottom" type="button" class="scroll-bottom-btn hidden" title="Cuộn xuống mới nhất">↓</button>
 
-      <!-- QUICK TERMINAL DRAWER -->
+      <!-- LIVE PTY & QUICK TERMINAL DRAWER -->
       <section id="terminal-drawer" class="terminal-drawer hidden">
         <div class="terminal-header">
           <div class="terminal-title">
-            <span>&gt;_ Quick Shell</span>
-            <code id="terminal-cwd-label">/var/www/html/sites/sunbabe/public_html</code>
+            <div class="term-mode-switch">
+              <button id="btn-term-mode-pty" type="button" class="term-mode-btn active" title="Interactive PTY Terminal (htop, vim, bash/zsh/powershell)">⚡ Live PTY</button>
+              <button id="btn-term-mode-cmd" type="button" class="term-mode-btn" title="Chạy nhanh 1 lệnh đơn">&gt;_ Quick Cmd</button>
+            </div>
+            <code id="terminal-cwd-label">/home</code>
           </div>
           <div class="terminal-presets">
-            <button type="button" class="chip" data-cmd="pm2 list">pm2 list</button>
-            <button type="button" class="chip" data-cmd="df -h / && free -h">disk &amp; ram</button>
-            <button type="button" class="chip" data-cmd="git status -sb">git status</button>
-            <button type="button" class="chip" data-cmd="ls -la">ls -la</button>
-            <button id="btn-clear-terminal" type="button" class="icon-btn icon-btn-xs" title="Xóa output">⌫</button>
+            <button id="btn-pty-reconnect" type="button" class="chip" title="Khởi tạo phiên PTY mới tại CWD đang chọn">↻ Phiên mới</button>
+            <button type="button" class="chip term-quick-chip hidden" data-cmd="pm2 list">pm2 list</button>
+            <button type="button" class="chip term-quick-chip hidden" data-cmd="df -h / && free -h">disk &amp; ram</button>
+            <button type="button" class="chip term-quick-chip hidden" data-cmd="git status -sb">git status</button>
+            <button id="btn-clear-terminal" type="button" class="icon-btn icon-btn-xs" title="Xóa màn hình">⌫</button>
             <button id="btn-close-terminal" type="button" class="icon-btn icon-btn-xs" title="Đóng">✕</button>
           </div>
         </div>
-        <div id="terminal-output" class="terminal-output"></div>
-        <form id="terminal-form" class="terminal-input-row">
+        <div id="xterm-container" class="xterm-container"></div>
+        <div id="terminal-output" class="terminal-output hidden"></div>
+        <form id="terminal-form" class="terminal-input-row hidden">
           <span class="term-prompt">$</span>
           <input id="terminal-input" type="text" placeholder="Nhập lệnh bash (VD: pm2 list)..." autocomplete="off" spellcheck="false" />
           <button id="terminal-run-btn" type="submit" class="btn btn-primary btn-xs">Chạy</button>
@@ -285,6 +290,7 @@
 
       <!-- COMPOSER -->
       <footer class="composer-wrap">
+        <div id="prompt-queue-bar" class="prompt-queue-bar hidden"></div>
         <div id="stream-status-bar" class="stream-status-bar hidden">
           <span class="spinner"></span>
           <span id="stream-status-text">Đang kết nối tới agy...</span>
@@ -359,6 +365,8 @@
   <script src="https://cdn.jsdelivr.net/npm/marked@14.1.2/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.7/dist/purify.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/common.min.js"></script>
-  <script src="/app.js?v=20261209-8"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
+  <script src="/app.js?v=20261209-9"></script>
 </body>
 </html>
