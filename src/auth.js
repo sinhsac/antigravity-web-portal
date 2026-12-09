@@ -6,6 +6,7 @@ const config = require('./config');
 // Short-lived in-memory JWT verification cache (30 seconds)
 const CACHE_TTL_MS = 30 * 1000;
 const tokenCache = new Map();
+let lastAdminToken = '';
 
 function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -117,11 +118,19 @@ async function verifyToken(token, { bypassCache = false } = {}) {
 
   pruneCache();
   tokenCache.set(key, { user, expiresAt: now + CACHE_TTL_MS });
+  if (isAdminUser(user)) {
+    lastAdminToken = token;
+  }
   return { valid: true, user };
+}
+
+function getLastAdminToken() {
+  return lastAdminToken;
 }
 
 function invalidateTokenCache(token) {
   if (!token) return;
+  if (token === lastAdminToken) lastAdminToken = '';
   tokenCache.delete(hashToken(token));
 }
 
@@ -152,6 +161,7 @@ async function requireAuth(req, res, next) {
 module.exports = {
   callAuthApi,
   verifyToken,
+  getLastAdminToken,
   invalidateTokenCache,
   isAdminUser,
   isPortalUserAllowed,

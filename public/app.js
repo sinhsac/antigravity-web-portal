@@ -2725,69 +2725,258 @@
 
     if (tab === 'notify') {
       try {
-        const data = await apiFetch('/api/notifications/config');
-        const cfg = data.config || {};
+        const [cfgRes, whRes] = await Promise.all([
+          apiFetch('/api/notifications/config'),
+          apiFetch('/api/notifications/webhooks').catch(() => ({ webhooks: [], deliveries: [] })),
+        ]);
+        const cfg = cfgRes.config || {};
+        const webhooks = whRes.webhooks || [];
+        const deliveries = whRes.deliveries || [];
+
         els.modalAgentsBody.innerHTML = `
           <form id="notify-form" class="notify-form">
-            <label class="notify-check">
-              <input id="nf-enabled" type="checkbox" ${cfg.telegramEnabled ? 'checked' : ''} />
-              <strong>Bật thông báo Telegram tự động</strong>
-            </label>
-            <label class="field">
-              <span>Telegram Bot Token ${cfg.hasBotToken ? `(đã lưu: ${escapeHtml(cfg.telegramBotTokenMasked)})` : ''}</span>
-              <input id="nf-token" type="password" placeholder="${cfg.hasBotToken ? 'Để trống nếu giữ nguyên token cũ' : '123456:ABC-DEF...'}" autocomplete="off" />
-            </label>
-            <label class="field">
-              <span>Telegram Chat ID</span>
-              <input id="nf-chat" type="text" value="${escapeHtml(cfg.telegramChatId || '')}" placeholder="VD: 123456789 hoặc -100..." />
-            </label>
-            <label class="field">
-              <span>Portal Base URL (để gắn link mở lại chat)</span>
-              <input id="nf-url" type="text" value="${escapeHtml(cfg.portalBaseUrl || 'https://myai.hotrogiaiphapso.info')}" />
-            </label>
-            <label class="notify-check"><input id="nf-done" type="checkbox" ${cfg.notifyOnComplete ? 'checked' : ''} /> Báo khi tác vụ AGY chạy ẩn hoàn tất</label>
-            <label class="notify-check"><input id="nf-err" type="checkbox" ${cfg.notifyOnError ? 'checked' : ''} /> Báo khi tác vụ AGY gặp lỗi</label>
-            <label class="notify-check"><input id="nf-agent" type="checkbox" ${cfg.notifyOnAgentStatus ? 'checked' : ''} /> Báo khi PC Agent mất kết nối (&gt;15s) / kết nối lại</label>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
-              <button type="submit" class="btn btn-primary btn-sm">💾 Lưu cấu hình</button>
-              <button type="button" id="btn-test-telegram" class="btn btn-secondary btn-sm">📨 Gửi tin nhắn thử</button>
+            <div class="info-panel" style="display:flex;flex-direction:column;gap:10px;">
+              <h4>🚀 Push Event lên hotrogiaiphapso.info (Khuyên dùng)</h4>
+              <p class="muted" style="margin:0;font-size:12.5px;">
+                Đẩy sự kiện trực tiếp vào <code>${escapeHtml(cfg.authApiBase || 'https://hotrogiaiphapso.info')}</code> → tự lưu vào <b>Live Event Monitor</b> và kích hoạt toàn bộ <b>Webhooks</b> (Discord, Slack, n8n, ntfy, Zalo Bot...) không bị chặn tại Việt Nam.
+              </p>
+              <label class="notify-check">
+                <input id="nf-hotro-enabled" type="checkbox" ${cfg.hotroPushEnabled ? 'checked' : ''} />
+                <strong>Bật đẩy Push Event lên hotrogiaiphapso.info</strong>
+              </label>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));gap:8px;">
+                <label class="field">
+                  <span>Schema sự kiện</span>
+                  <input id="nf-schema" type="text" value="${escapeHtml(cfg.hotroSchema || 'myai_alerts')}" placeholder="myai_alerts" />
+                </label>
+                <label class="field">
+                  <span>Public API Key ${cfg.hasHotroApiKey ? `(${escapeHtml(cfg.hotroApiKeyMasked)})` : '(trống = dùng JWT Admin)'}</span>
+                  <div style="display:flex;gap:6px;">
+                    <input id="nf-apikey" type="password" style="flex:1;min-width:0;" placeholder="${cfg.hasHotroApiKey ? 'Để trống nếu giữ key cũ' : 'ak_... hoặc bấm Tự tạo'}" autocomplete="off" />
+                    <button type="button" id="btn-auto-hotro-key" class="btn btn-secondary btn-xs" style="white-space:nowrap;">✨ Tự tạo</button>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            <div class="info-panel" style="display:flex;flex-direction:column;gap:10px;">
+              <h4>🔗 Webhook trực tiếp (Tùy chọn: Discord / Slack / ntfy / n8n)</h4>
+              <label class="notify-check">
+                <input id="nf-direct-enabled" type="checkbox" ${cfg.directWebhookEnabled ? 'checked' : ''} />
+                <strong>Gửi thêm trực tiếp tới URL Webhook riêng</strong>
+              </label>
+              <label class="field">
+                <span>Direct Webhook URL</span>
+                <input id="nf-direct-url" type="url" value="${escapeHtml(cfg.directWebhookUrl || '')}" placeholder="https://discord.com/api/webhooks/... hoặc https://ntfy.sh/..." />
+              </label>
+            </div>
+
+            <div class="info-panel" style="display:flex;flex-direction:column;gap:8px;">
+              <h4>⚙️ Sự kiện kích hoạt</h4>
+              <label class="field">
+                <span>Portal Base URL (gắn link mở nhanh phiên chat)</span>
+                <input id="nf-url" type="text" value="${escapeHtml(cfg.portalBaseUrl || 'https://myai.hotrogiaiphapso.info')}" />
+              </label>
+              <label class="notify-check"><input id="nf-done" type="checkbox" ${cfg.notifyOnComplete ? 'checked' : ''} /> Báo khi tác vụ AGY chạy ẩn hoàn tất</label>
+              <label class="notify-check"><input id="nf-err" type="checkbox" ${cfg.notifyOnError ? 'checked' : ''} /> Báo khi tác vụ AGY gặp lỗi</label>
+              <label class="notify-check"><input id="nf-agent" type="checkbox" ${cfg.notifyOnAgentStatus ? 'checked' : ''} /> Báo khi PC Agent mất kết nối (&gt;15s) / kết nối lại</label>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+                <button type="submit" class="btn btn-primary btn-sm">💾 Lưu cấu hình</button>
+                <button type="button" id="btn-test-notify" class="btn btn-secondary btn-sm">📨 Gửi sự kiện thử</button>
+              </div>
             </div>
           </form>
+
+          <div class="info-panel" style="margin-top:14px;display:flex;flex-direction:column;gap:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <h4 style="margin:0;">🌐 Webhooks đang cấu hình trên hotrogiaiphapso.info (${webhooks.length})</h4>
+              <a href="${escapeHtml(cfg.authApiBase || 'https://hotrogiaiphapso.info')}/dashboard/" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">Mở Dashboard ↗</a>
+            </div>
+
+            <form id="add-webhook-form" style="display:flex;gap:6px;flex-wrap:wrap;">
+              <input id="wh-name" type="text" required placeholder="Tên Webhook (VD: Discord MyAI)" style="flex:1;min-width:140px;padding:7px 10px;border:1px solid var(--border-strong);border-radius:9px;background:var(--bg-elevated);color:var(--text);font-size:13px;" />
+              <input id="wh-url" type="url" required placeholder="https://..." style="flex:2;min-width:190px;padding:7px 10px;border:1px solid var(--border-strong);border-radius:9px;background:var(--bg-elevated);color:var(--text);font-size:13px;" />
+              <button type="submit" class="btn btn-primary btn-xs">+ Thêm Webhook</button>
+            </form>
+
+            <div id="hotro-webhooks-list" class="agent-card-list"></div>
+            ${
+              deliveries.length
+                ? `
+                  <details class="thinking-block" style="margin-top:4px;">
+                    <summary>📜 Nhật ký gửi Webhook gần nhất (${deliveries.length})</summary>
+                    <div class="event-log-list" style="padding:8px;">
+                      ${deliveries
+                        .slice(0, 10)
+                        .map((d) => {
+                          const ok = Boolean(d.success);
+                          const tStr = d.created_at ? new Date(d.created_at).toLocaleTimeString('vi-VN') : '';
+                          return `
+                            <div class="event-log-row">
+                              <span class="event-lvl ${ok ? 'event-lvl-info' : 'event-lvl-error'}">${ok ? (d.status_code || 'OK') : (d.status_code || 'ERR')}</span>
+                              <div style="flex:1;min-width:0;">
+                                <div style="font-weight:600;font-size:12px;">${escapeHtml(d.name || 'Webhook')} <span class="muted">• ${escapeHtml(d.schema || d.event || '')}</span> <span class="muted" style="float:right;">${escapeHtml(tStr)}</span></div>
+                                ${d.error ? `<div style="color:var(--red-text);font-size:11.5px;">${escapeHtml(d.error)}</div>` : `<div class="muted" style="font-size:11.5px;">${d.duration_ms || 0}ms</div>`}
+                              </div>
+                            </div>
+                          `;
+                        })
+                        .join('')}
+                    </div>
+                  </details>
+                `
+                : ''
+            }
+          </div>
         `;
+
         const form = els.modalAgentsBody.querySelector('#notify-form');
         form.addEventListener('submit', async (e) => {
           e.preventDefault();
           try {
             const payload = {
-              telegramEnabled: form.querySelector('#nf-enabled').checked,
-              telegramChatId: form.querySelector('#nf-chat').value.trim(),
+              hotroPushEnabled: form.querySelector('#nf-hotro-enabled').checked,
+              hotroSchema: form.querySelector('#nf-schema').value.trim() || 'myai_alerts',
+              directWebhookEnabled: form.querySelector('#nf-direct-enabled').checked,
+              directWebhookUrl: form.querySelector('#nf-direct-url').value.trim(),
               portalBaseUrl: form.querySelector('#nf-url').value.trim(),
               notifyOnComplete: form.querySelector('#nf-done').checked,
               notifyOnError: form.querySelector('#nf-err').checked,
               notifyOnAgentStatus: form.querySelector('#nf-agent').checked,
             };
-            const tok = form.querySelector('#nf-token').value.trim();
-            if (tok) payload.telegramBotToken = tok;
+            const keyVal = form.querySelector('#nf-apikey').value.trim();
+            if (keyVal) payload.hotroApiKey = keyVal;
             await apiFetch('/api/notifications/config', { method: 'PUT', body: payload });
-            showToast('Đã lưu cấu hình thông báo Telegram!', 'success');
+            showToast('Đã lưu cấu hình thông báo Push Event & Webhook!', 'success');
             await renderAgentsModalBody();
           } catch (err) {
             showToast(err.message, 'error');
           }
         });
-        form.querySelector('#btn-test-telegram').addEventListener('click', async () => {
+
+        form.querySelector('#btn-auto-hotro-key').addEventListener('click', async (e) => {
+          const btn = e.currentTarget;
+          btn.disabled = true;
+          btn.textContent = 'Đang tạo...';
           try {
-            const tok = form.querySelector('#nf-token').value.trim();
-            const chat = form.querySelector('#nf-chat').value.trim();
-            await apiFetch('/api/notifications/test', {
-              method: 'POST',
-              body: { telegramBotToken: tok || undefined, telegramChatId: chat || undefined },
-            });
-            showToast('Đã gửi tin nhắn thử tới Telegram thành công!', 'success');
+            const schema = form.querySelector('#nf-schema').value.trim() || 'myai_alerts';
+            await apiFetch('/api/notifications/auto-key', { method: 'POST', body: { schema } });
+            showToast(`Đã tự tạo & lưu Public API Key trên hotrogiaiphapso.info (schema: ${schema})!`, 'success');
+            await renderAgentsModalBody();
           } catch (err) {
-            showToast('Lỗi gửi Telegram: ' + err.message, 'error');
+            showToast('Không thể tự tạo Key: ' + err.message, 'error');
+            btn.disabled = false;
+            btn.textContent = '✨ Tự tạo';
           }
         });
+
+        form.querySelector('#btn-test-notify').addEventListener('click', async () => {
+          try {
+            const res = await apiFetch('/api/notifications/test', {
+              method: 'POST',
+              body: {
+                hotroPushEnabled: form.querySelector('#nf-hotro-enabled').checked,
+                hotroSchema: form.querySelector('#nf-schema').value.trim() || 'myai_alerts',
+                hotroApiKey: form.querySelector('#nf-apikey').value.trim() || undefined,
+                directWebhookEnabled: form.querySelector('#nf-direct-enabled').checked,
+                directWebhookUrl: form.querySelector('#nf-direct-url').value.trim() || undefined,
+              },
+            });
+            const parts = [];
+            if (res.results?.hotro) {
+              parts.push(
+                res.results.hotro.sent
+                  ? `hotrogiaiphapso.info (${res.results.hotro.schema}: OK)`
+                  : `hotrogiaiphapso.info lỗi: ${res.results.hotro.error}`
+              );
+            }
+            if (res.results?.direct) {
+              parts.push(res.results.direct.sent ? 'Direct Webhook: OK' : `Direct Webhook lỗi: ${res.results.direct.error}`);
+            }
+            showToast('Đã gửi thử: ' + parts.join(' | '), 'success');
+            setTimeout(() => renderAgentsModalBody(), 600);
+          } catch (err) {
+            showToast('Lỗi gửi sự kiện thử: ' + err.message, 'error');
+          }
+        });
+
+        const addWhForm = els.modalAgentsBody.querySelector('#add-webhook-form');
+        addWhForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const name = addWhForm.querySelector('#wh-name').value.trim();
+          const url = addWhForm.querySelector('#wh-url').value.trim();
+          const schema = form.querySelector('#nf-schema').value.trim() || 'myai_alerts';
+          if (!name || !url) return;
+          try {
+            await apiFetch('/api/notifications/webhooks', {
+              method: 'POST',
+              body: { name, url, schemas: [schema] },
+            });
+            showToast(`Đã thêm Webhook "${name}" cho schema ${schema}!`, 'success');
+            await renderAgentsModalBody();
+          } catch (err) {
+            showToast('Lỗi tạo Webhook: ' + err.message, 'error');
+          }
+        });
+
+        const whListEl = els.modalAgentsBody.querySelector('#hotro-webhooks-list');
+        if (!webhooks.length) {
+          whListEl.innerHTML = '<div class="muted" style="font-size:12.5px;padding:4px 0;">Chưa có Webhook nào trên hotrogiaiphapso.info. Thêm URL Discord / Slack / n8n / ntfy ở trên để nhận thông báo tự động.</div>';
+        } else {
+          for (const wh of webhooks) {
+            const card = document.createElement('div');
+            card.className = 'agent-card';
+            const schemaLabel = Array.isArray(wh.schemas) && wh.schemas.length ? wh.schemas.join(', ') : 'tất cả schema';
+            const statusText =
+              wh.last_status != null ? `Lần cuối: HTTP ${wh.last_status} (${wh.last_success ? 'OK' : 'Lỗi'})` : 'Chưa chạy';
+            card.innerHTML = `
+              <div class="agent-card-info">
+                <div class="agent-card-title">
+                  <span>${wh.type === 'telegram' ? '✈️' : '🔗'} ${escapeHtml(wh.name)}</span>
+                  <span class="status-pill ${wh.enabled ? 'status-online' : 'status-offline'}">${wh.enabled ? 'Bật' : 'Tắt'}</span>
+                </div>
+                <div class="agent-card-sub">${escapeHtml(wh.url || wh.telegram_chat_id || '')}</div>
+                <div class="agent-card-sub">Schema: ${escapeHtml(schemaLabel)} • ${escapeHtml(statusText)}</div>
+              </div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-secondary btn-xs btn-wh-test">Test</button>
+                <button type="button" class="btn btn-ghost btn-xs btn-wh-toggle">${wh.enabled ? 'Tắt' : 'Bật'}</button>
+                <button type="button" class="btn btn-danger btn-xs btn-wh-del">Xóa</button>
+              </div>
+            `;
+            card.querySelector('.btn-wh-test').addEventListener('click', async () => {
+              try {
+                await apiFetch(`/api/notifications/webhooks/${encodeURIComponent(wh.id)}/test`, { method: 'POST' });
+                showToast(`Test Webhook "${wh.name}" thành công!`, 'success');
+                await renderAgentsModalBody();
+              } catch (err) {
+                showToast(`Test thất bại: ${err.message}`, 'error');
+              }
+            });
+            card.querySelector('.btn-wh-toggle').addEventListener('click', async () => {
+              try {
+                await apiFetch(`/api/notifications/webhooks/${encodeURIComponent(wh.id)}`, {
+                  method: 'PATCH',
+                  body: { enabled: !wh.enabled },
+                });
+                await renderAgentsModalBody();
+              } catch (err) {
+                showToast(err.message, 'error');
+              }
+            });
+            card.querySelector('.btn-wh-del').addEventListener('click', async () => {
+              if (!confirm(`Xóa Webhook "${wh.name}" khỏi hotrogiaiphapso.info?`)) return;
+              try {
+                await apiFetch(`/api/notifications/webhooks/${encodeURIComponent(wh.id)}`, { method: 'DELETE' });
+                showToast('Đã xóa Webhook', 'info');
+                await renderAgentsModalBody();
+              } catch (err) {
+                showToast(err.message, 'error');
+              }
+            });
+            whListEl.appendChild(card);
+          }
+        }
       } catch (err) {
         els.modalAgentsBody.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
       }

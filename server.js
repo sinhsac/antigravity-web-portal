@@ -453,7 +453,7 @@ app.put('/api/preferences', auth.requireAuth, (req, res) => {
 });
 
 // ============================================================
-// Telegram Notification Settings (Admin-Only)
+// Notifications: hotrogiaiphapso.info Push Events & Webhooks (Admin-Only)
 // ============================================================
 
 app.get('/api/notifications/config', auth.requireAuth, (req, res) => {
@@ -471,22 +471,196 @@ app.put('/api/notifications/config', auth.requireAuth, (req, res) => {
   res.json({ config: updated });
 });
 
+app.post('/api/notifications/auto-key', auth.requireAuth, async (req, res) => {
+  if (!auth.isAdminUser(req.user)) {
+    return res.status(403).json({ error: 'Chỉ admin được tạo API Key đồng bộ sự kiện.' });
+  }
+  try {
+    const cfg = notifyService.getPublicConfig();
+    const schema = String(req.body?.schema || cfg.hotroSchema || 'myai_alerts').trim() || 'myai_alerts';
+    const portalHost = (cfg.portalBaseUrl || 'https://myai.hotrogiaiphapso.info').replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+    const apiRes = await auth.callAuthApi('/api-keys', {
+      method: 'POST',
+      token: req.authToken,
+      body: {
+        name: `MyAI Portal (${schema})`,
+        allowed_domains: [portalHost, '*'],
+        allowed_schemas: [schema],
+        scopes: ['collect'],
+      },
+    });
+    if (!apiRes.ok) {
+      return res.status(apiRes.status || 502).json({
+        error: apiRes.data?.error || `Không thể tạo Public API Key trên hotrogiaiphapso.info (HTTP ${apiRes.status})`,
+      });
+    }
+    const rawKey = apiRes.data?.data?.key || apiRes.data?.key || '';
+    if (!rawKey) {
+      return res.status(502).json({ error: 'hotrogiaiphapso.info không trả về key đầy đủ.' });
+    }
+    const updated = notifyService.updateConfig({
+      hotroPushEnabled: true,
+      hotroSchema: schema,
+      hotroApiKey: rawKey,
+    });
+    res.status(201).json({ ok: true, config: updated, keyName: apiRes.data?.data?.name || 'MyAI Portal' });
+  } catch (err) {
+    res.status(502).json({ error: `Lỗi kết nối hotrogiaiphapso.info: ${err.message}` });
+  }
+});
+
 app.post('/api/notifications/test', auth.requireAuth, async (req, res) => {
   if (!auth.isAdminUser(req.user)) {
-    return res.status(403).json({ error: 'Chỉ admin được gửi thông báo thử.' });
+    return res.status(403).json({ error: 'Chỉ admin được gửi sự kiện thử.' });
   }
-  const overrideToken = req.body?.telegramBotToken && !String(req.body.telegramBotToken).includes('...')
-    ? String(req.body.telegramBotToken).trim()
-    : null;
-  const overrideChatId = req.body?.telegramChatId ? String(req.body.telegramChatId).trim() : null;
-  const result = await notifyService.sendTelegramMessage(
-    `✅ <b>MyAI Portal kết nối Telegram thành công!</b>\n👤 User: <code>${req.user.username}</code>\n🕒 ${new Date().toLocaleString('vi-VN')}`,
-    { overrideToken, overrideChatId }
-  );
-  if (!result.sent) {
-    return res.status(400).json({ error: result.error || 'Gửi thử Telegram thất bại.' });
+  const cfg = notifyService.getPublicConfig();
+  const body = req.body || {};
+  const useHotro = body.hotroPushEnabled !== undefined ? Boolean(body.hotroPushEnabled) : cfg.hotroPushEnabled;
+  const useDirect = body.directWebhookEnabled !== undefined ? Boolean(body.directWebhookEnabled) : cfg.directWebhookEnabled;
+
+  if (!useHotro && !useDirect) {
+    return res.status(400).json({ error: 'Hãy bật ít nhất 1 kênh (Push Event hotrogiaiphapso.info hoặc Webhook trực tiếp).' });
   }
-  res.json({ ok: true, messageId: result.messageId });
+
+  const testEvent = {
+    event_type: 'myai.test',
+    severity: 'info',
+    title: '✅ Kiểm thử Push Event từ MyAI Portal thành công!',
+    agent_name: 'MyAI Portal',
+    summary: `Kiểm thử bởi ${req.user.username} lúc ${new Date().toLocaleString('vi-VN')}`,
+    portal_url: cfg.portalBaseUrl,
+    source_app: 'myai.hotrogiaiphapso.info',
+    timestamp: new Date().toISOString(),
+  };
+
+  const results = await notifyService.dispatchAlert(testEvent, {
+    forceChannels: { hotro: useHotro, direct: useDirect },
+    token: req.authToken,
+    overrides: {
+      hotroApiKey: body.hotroApiKey && !String(body.hotroApiKey).includes('...') ? String(body.hotroApiKey).trim() : null,
+      hotroSchema: body.hotroSchema ? String(body.hotroSchema).trim() : null,
+      directWebhookUrl: body.directWebhookUrl ? String(body.directWebhookUrl).trim() : null,
+    },
+  });
+
+  const anySent = Object.values(results).some((r) => r && r.sent);
+  if (!anySent) {
+    const errMsg = Object.entries(results)
+      .map(([k, r]) => `${k}: ${r?.error || 'Thất bại'}`)
+      .join(' | ');
+    return res.status(400).json({ error: errMsg || 'Gửi sự kiện thử thất bại.', results });
+  }
+  res.json({ ok: true, results });
+});
+
+app.get('/api/notifications/webhooks', auth.requireAuth, async (req, res) => {
+  if (!auth.isAdminUser(req.user)) {
+    return res.status(403).json({ error: 'Chỉ admin được quản lý Webhooks.' });
+  }
+  try {
+    const [hooksRes, delivRes] = await Promise.all([
+      auth.callAuthApi('/webhooks', { method: 'GET', token: req.authToken }),
+      auth.callAuthApi('/webhooks/deliveries?limit=15', { method: 'GET', token: req.authToken }),
+    ]);
+    if (!hooksRes.ok) {
+      return res.status(hooksRes.status || 502).json({ error: hooksRes.data?.error || 'Không tải được danh sách Webhooks.' });
+    }
+    res.json({
+      webhooks: hooksRes.data?.data || [],
+      deliveries: delivRes.ok ? (delivRes.data?.data || []) : [],
+    });
+  } catch (err) {
+    res.status(502).json({ error: `Lỗi kết nối hotrogiaiphapso.info: ${err.message}` });
+  }
+});
+
+app.post('/api/notifications/webhooks', auth.requireAuth, async (req, res) => {
+  if (!auth.isAdminUser(req.user)) {
+    return res.status(403).json({ error: 'Chỉ admin được tạo Webhook.' });
+  }
+  try {
+    const { name, url, schemas } = req.body || {};
+    const apiRes = await auth.callAuthApi('/webhooks', {
+      method: 'POST',
+      token: req.authToken,
+      body: {
+        name: String(name || '').trim(),
+        type: 'http',
+        url: String(url || '').trim(),
+        schemas: Array.isArray(schemas) && schemas.length ? schemas : null,
+      },
+    });
+    if (!apiRes.ok) {
+      return res.status(apiRes.status || 400).json({ error: apiRes.data?.error || 'Tạo Webhook thất bại.' });
+    }
+    res.status(201).json(apiRes.data);
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
+app.patch('/api/notifications/webhooks/:id', auth.requireAuth, async (req, res) => {
+  if (!auth.isAdminUser(req.user)) {
+    return res.status(403).json({ error: 'Chỉ admin được cập nhật Webhook.' });
+  }
+  if (!/^[a-f0-9]{24}$/.test(req.params.id)) {
+    return res.status(400).json({ error: 'Webhook ID không hợp lệ.' });
+  }
+  try {
+    const apiRes = await auth.callAuthApi(`/webhooks/${req.params.id}`, {
+      method: 'PATCH',
+      token: req.authToken,
+      body: req.body || {},
+    });
+    if (!apiRes.ok) {
+      return res.status(apiRes.status || 400).json({ error: apiRes.data?.error || 'Cập nhật Webhook thất bại.' });
+    }
+    res.json(apiRes.data);
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
+app.delete('/api/notifications/webhooks/:id', auth.requireAuth, async (req, res) => {
+  if (!auth.isAdminUser(req.user)) {
+    return res.status(403).json({ error: 'Chỉ admin được xóa Webhook.' });
+  }
+  if (!/^[a-f0-9]{24}$/.test(req.params.id)) {
+    return res.status(400).json({ error: 'Webhook ID không hợp lệ.' });
+  }
+  try {
+    const apiRes = await auth.callAuthApi(`/webhooks/${req.params.id}`, {
+      method: 'DELETE',
+      token: req.authToken,
+    });
+    if (!apiRes.ok) {
+      return res.status(apiRes.status || 400).json({ error: apiRes.data?.error || 'Xóa Webhook thất bại.' });
+    }
+    res.json(apiRes.data);
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
+app.post('/api/notifications/webhooks/:id/test', auth.requireAuth, async (req, res) => {
+  if (!auth.isAdminUser(req.user)) {
+    return res.status(403).json({ error: 'Chỉ admin được test Webhook.' });
+  }
+  if (!/^[a-f0-9]{24}$/.test(req.params.id)) {
+    return res.status(400).json({ error: 'Webhook ID không hợp lệ.' });
+  }
+  try {
+    const apiRes = await auth.callAuthApi(`/webhooks/${req.params.id}/test`, {
+      method: 'POST',
+      token: req.authToken,
+    });
+    if (!apiRes.ok) {
+      return res.status(apiRes.status || 502).json({ error: apiRes.data?.error || apiRes.data?.message || 'Test Webhook thất bại.' });
+    }
+    res.json(apiRes.data);
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
 });
 
 app.post('/api/sync/pull', auth.requireAuth, async (req, res) => {

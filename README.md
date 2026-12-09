@@ -20,10 +20,10 @@ A self-hosted, mobile-first web chat and remote machine control portal for **Ant
   - **Live Step Checklists (`update_steps`)**: renders an interactive progress bar and status checklist (`done`, `in_progress`, `pending`, `failed`, `skipped`) updated in place.
   - **Compact File/Folder Badges (`read_file`, `edit_file`, `write_file`, `list_dir`, `grep_search`)**: highlights filename, directory path, line range, and red/green inline diff previews on click.
   - Switch **Machine (Agent)**, **Model** (`agy models`), **Mode** (`Full Auto`, `Auto`, `Accept Edits`, `Plan`), **Effort**, and **Workspace (`CWD`)** on the fly.
-- **Telegram Alerts & Background Execution**
+- **Push Events & Webhooks (`hotrogiaiphapso.info`) & Background Execution**
   - Agent turns run detached on both the local server and remote PCs — locking your phone, closing Safari, or switching chats will **not** cancel an active run.
   - Re-opening `/c/<session-id>` automatically re-attaches (`/api/chat/attach`) and replays buffered progress live.
-  - **Telegram Bot Notifications (`🔔 Telegram` tab)**: receive push alerts when a background `agy` run finishes/fails or when a Remote PC Agent disconnects (`>15s` debounce) or reconnects, with built-in test trigger.
+  - **Push Events & Webhook Alerts (`🔔 Thông báo` tab)**: pushes structured events (`myai_alerts`) directly to `hotrogiaiphapso.info` (stored in Live Event Monitor and dispatched via HMAC-signed Webhooks to Discord, Slack, n8n, ntfy, Zalo Bot, etc. — zero Telegram blocking issues), with **1-click Public API Key provisioning**, built-in Webhook management, and optional Direct Webhook URL.
 - **Remote PC Agents over WebSocket (`/agent/ws`)**
   - Connect any home or office PC (Windows, macOS, or Linux) running `agy` to your central web portal over outbound TLS WebSocket — **no port forwarding or public IP required**.
   - Switch between the central `Local Server` and any connected remote PC directly from the web UI; chat history, workspaces, models, Quick Shell, File Browser (View/Edit/Upload/Download), and Chat Attachments automatically route to the selected machine.
@@ -54,7 +54,7 @@ Node.js + Express Server (server.js)
   ├── src/agentHub.js       ──▶ WebSocket Hub, Remote RPC, Remote Background Runs & Event Logs
   ├── src/agentKeyStore.js  ──▶ SHA-256 Hashed Agent Keys (`agyk_...`) & Per-User Ownership
   ├── src/systemService.js  ──▶ Quick Shell, File Browser (Edit/Upload/Download), CPU/RAM/Disk & PM2
-  ├── src/notifyService.js  ──▶ Telegram Bot Alerts (Run Done/Error & Agent Online/Offline)
+  ├── src/notifyService.js  ──▶ hotrogiaiphapso.info Push Events & Direct Webhook Alerts
   ├── src/auth.js           ──▶ JWT Verification via php-mongo-jwt-api
   └── src/cloudSync.js      ──▶ Optional Conversation, Prompt & Key Metadata Sync
         ▲
@@ -181,8 +181,10 @@ All `/api/*` endpoints (except `/api/health`, `/api/auth/login`, and `/api/agent
 | `GET` | `/api/conversations/:id` | Load full conversation transcript & metadata |
 | `GET` | `/api/conversations/:id/artifacts/:name` | View conversation artifact file |
 | `PATCH` / `DELETE` | `/api/conversations/:id` | Pin, rename, or delete a conversation |
-| `GET` / `PUT` | `/api/notifications/config` | Read or update Telegram Bot alert settings (admin) |
-| `POST` | `/api/notifications/test` | Send a test Telegram notification (admin) |
+| `GET` / `PUT` | `/api/notifications/config` | Read or update Push Event & Webhook alert settings (admin) |
+| `POST` | `/api/notifications/auto-key` | 1-click create scoped Public API Key on `hotrogiaiphapso.info` (admin) |
+| `POST` | `/api/notifications/test` | Send a test Push Event / Direct Webhook notification (admin) |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/api/notifications/webhooks` | Manage `hotrogiaiphapso.info` Webhooks & view recent deliveries (admin) |
 | `POST` | `/api/chat/upload` | Upload image/file attachment (up to 15MB) to target agent workspace |
 | `POST` | `/api/chat/stream` | Start an `agy` turn on target agent and stream SSE events |
 | `POST` | `/api/chat/attach` | Re-attach SSE stream to an active background run |
@@ -215,7 +217,7 @@ antigravity-web-portal/
 │   ├── agentHub.js                # WebSocket Hub, RPC multiplexer, remote runs & event logs
 │   ├── agyService.js              # Local Antigravity CLI runner & background sessions
 │   ├── cloudSync.js               # Optional MongoDB metadata sync client
-│   ├── notifyService.js           # Telegram Bot notifications (runs & agent online/offline)
+│   ├── notifyService.js           # hotrogiaiphapso.info Push Events & Direct Webhook alerts
 │   └── systemService.js           # Quick shell, file browser (edit/upload/download) & telemetry
 ├── public/
 │   ├── index.html                 # Mobile-first iOS Safari PWA shell
