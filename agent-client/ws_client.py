@@ -328,6 +328,16 @@ class AgentWebSocketClient:
             )
         if method == "download_file":
             return rt.download_file(str(params.get("path") or ""))
+        if method == "mkdir_path":
+            return rt.mkdir_path(str(params.get("dir") or ""), str(params.get("name") or ""))
+        if method == "create_file":
+            return rt.create_file(str(params.get("dir") or ""), str(params.get("name") or ""), str(params.get("content") or ""))
+        if method == "rename_path":
+            return rt.rename_path(str(params.get("oldPath") or ""), str(params.get("newPath") or ""))
+        if method == "delete_path":
+            return rt.delete_path(str(params.get("path") or ""))
+        if method == "search_files":
+            return rt.search_files(str(params.get("dir") or ""), str(params.get("q") or ""))
         if method == "get_event_logs":
             return {"events": self.events.get_recent(int(params.get("limit") or 120))}
         raise ValueError(f"Unsupported RPC method: {method}")

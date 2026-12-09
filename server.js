@@ -1107,8 +1107,84 @@ app.get('/api/system/file-download', auth.requireAuth, async (req, res) => {
   }
 });
 
+app.post('/api/system/file-mkdir', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const { dir, name } = req.body || {};
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(target.id, 'mkdir_path', { dir, name }, 15000);
+      return res.status(201).json(data);
+    }
+    res.status(201).json(systemService.createDirectory(dir || config.defaultCwd, name));
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.post('/api/system/file-create', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const { dir, name, content } = req.body || {};
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(target.id, 'create_file', { dir, name, content: content || '' }, 15000);
+      return res.status(201).json(data);
+    }
+    res.status(201).json(systemService.createNewFile(dir || config.defaultCwd, name, content || ''));
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.post('/api/system/file-rename', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const { oldPath, newPath } = req.body || {};
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(target.id, 'rename_path', { oldPath, newPath }, 15000);
+      return res.json(data);
+    }
+    res.json(systemService.renamePath(oldPath, newPath));
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.post('/api/system/file-delete', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const { path: targetPath } = req.body || {};
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(target.id, 'delete_path', { path: targetPath }, 15000);
+      return res.json(data);
+    }
+    res.json(systemService.deletePath(targetPath));
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.get('/api/system/file-search', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const dir = String(req.query.dir || '');
+    const q = String(req.query.q || '');
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(target.id, 'search_files', { dir, q }, 25000);
+      return res.json(data);
+    }
+    res.json(systemService.searchFiles(dir || config.defaultCwd, q));
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
 // ============================================================
-// Static Frontend (SPA)
+// Static Frontend (Dedicated File Manager + Chat SPA)
 // ============================================================
 
 const publicDir = path.join(__dirname, 'public');
@@ -1125,6 +1201,11 @@ app.use(
     },
   })
 );
+
+app.get(['/files', '/files/*'], (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.sendFile(path.join(publicDir, 'files.html'));
+});
 
 app.get('*', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');

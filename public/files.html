@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#ffffff" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="MyAI Files" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>MyAI • Quản lý File &amp; Thư mục</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link id="hljs-theme" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github.min.css" />
+  <link rel="stylesheet" href="/files.css?v=20261209-1" />
+</head>
+<body>
+  <div id="fm-app" class="fm-app">
+    <div id="fm-backdrop" class="fm-backdrop hidden"></div>
+
+    <!-- TOP COMMAND BAR -->
+    <header class="fm-topbar">
+      <div class="fm-topbar-left">
+        <button id="btn-fm-menu" type="button" class="fm-icon-btn fm-mobile-only" title="Workspaces &amp; Lối tắt">☰</button>
+        <a id="btn-back-chat" href="/" class="fm-btn fm-btn-ghost fm-btn-sm" title="Quay lại giao diện Chat AGY">← Chat</a>
+        <div class="fm-brand fm-desktop-only">
+          <span class="fm-logo">📁</span>
+          <span>File Manager</span>
+        </div>
+        <select id="fm-agent-select" class="fm-select" title="Chọn máy chủ / PC Agent"></select>
+      </div>
+
+      <div class="fm-topbar-actions">
+        <button id="btn-new-folder" type="button" class="fm-btn fm-btn-secondary fm-btn-sm fm-desktop-only" title="Tạo thư mục mới">📁+ Thư mục</button>
+        <button id="btn-new-file" type="button" class="fm-btn fm-btn-secondary fm-btn-sm fm-desktop-only" title="Tạo file mới">📄+ File</button>
+        <button id="btn-upload" type="button" class="fm-btn fm-btn-primary fm-btn-sm fm-desktop-only" title="Upload file lên thư mục hiện tại">⬆ Upload</button>
+        <button id="btn-chat-cwd" type="button" class="fm-btn fm-btn-secondary fm-btn-sm fm-desktop-only" title="Mở Chat AGY với thư mục này làm CWD">💬 Chat tại đây</button>
+        <button id="btn-toggle-shell" type="button" class="fm-icon-btn" title="Quick Shell tại thư mục hiện tại">&gt;_</button>
+        <button id="btn-mobile-add" type="button" class="fm-icon-btn fm-icon-btn-primary fm-mobile-only" title="Thêm mới / Upload">＋</button>
+        <button id="btn-theme" type="button" class="fm-icon-btn" title="Đổi giao diện Sáng / Tối">🌙</button>
+      </div>
+      <input id="fm-upload-input" type="file" multiple class="hidden" />
+    </header>
+
+    <!-- MAIN BODY -->
+    <div class="fm-body">
+      <!-- LEFT SIDEBAR: WORKSPACES, BOOKMARKS, DISK INFO, RECENTS -->
+      <aside id="fm-sidebar" class="fm-sidebar">
+        <div class="fm-sidebar-section">
+          <div class="fm-section-title">Workspaces</div>
+          <div id="fm-workspaces" class="fm-nav-list">
+            <div class="fm-muted-sm">Đang tải...</div>
+          </div>
+        </div>
+
+        <div class="fm-sidebar-section">
+          <div class="fm-section-title">Lối tắt nhanh</div>
+          <div id="fm-shortcuts" class="fm-nav-list"></div>
+        </div>
+
+        <div id="fm-recents-section" class="fm-sidebar-section hidden">
+          <div class="fm-section-title">Vừa mở</div>
+          <div id="fm-recents" class="fm-nav-list"></div>
+        </div>
+
+        <div class="fm-sidebar-footer">
+          <div id="fm-disk-card" class="fm-disk-card">
+            <div class="fm-disk-top">
+              <span id="fm-host-label">Máy chủ</span>
+              <span id="fm-disk-pct">—</span>
+            </div>
+            <div class="fm-disk-bar"><div id="fm-disk-fill" class="fm-disk-fill" style="width:0%"></div></div>
+            <div id="fm-disk-sub" class="fm-disk-sub">Đang tải thông tin ổ đĩa...</div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- CENTER + RIGHT WORKSPACE -->
+      <div class="fm-stage">
+        <!-- EXPLORER PANE -->
+        <section id="fm-explorer" class="fm-explorer">
+          <!-- PATH & BREADCRUMB BAR -->
+          <div class="fm-path-bar">
+            <button id="btn-up" type="button" class="fm-icon-btn fm-icon-btn-sm" title="Lên thư mục cha">⬆</button>
+            <div id="fm-breadcrumbs" class="fm-breadcrumbs"></div>
+            <form id="fm-path-form" class="fm-path-form hidden">
+              <input id="fm-path-input" type="text" class="fm-path-input" spellcheck="false" autocomplete="off" />
+              <button type="submit" class="fm-btn fm-btn-primary fm-btn-xs">Đi</button>
+              <button id="btn-cancel-path" type="button" class="fm-icon-btn fm-icon-btn-sm">✕</button>
+            </form>
+            <button id="btn-edit-path" type="button" class="fm-icon-btn fm-icon-btn-sm" title="Nhập đường dẫn trực tiếp">✎</button>
+            <button id="btn-copy-path" type="button" class="fm-icon-btn fm-icon-btn-sm" title="Copy đường dẫn hiện tại">📋</button>
+            <button id="btn-refresh" type="button" class="fm-icon-btn fm-icon-btn-sm" title="Tải lại thư mục">↻</button>
+          </div>
+
+          <!-- FILTER, SEARCH & SORT BAR -->
+          <div class="fm-filter-bar">
+            <div class="fm-search-wrap">
+              <input id="fm-filter-input" type="search" placeholder="Lọc nhanh hoặc Enter tìm đệ quy..." autocomplete="off" />
+              <button id="btn-deep-search" type="button" class="fm-btn fm-btn-ghost fm-btn-xs" title="Tìm kiếm đệ quy trong các thư mục con">🔍 Tìm sâu</button>
+            </div>
+            <div class="fm-filter-right">
+              <select id="fm-sort-select" class="fm-select fm-select-sm" title="Sắp xếp">
+                <option value="name-asc">Tên A→Z</option>
+                <option value="name-desc">Tên Z→A</option>
+                <option value="size-desc">Lớn nhất</option>
+                <option value="mtime-desc">Mới sửa</option>
+              </select>
+              <label class="fm-toggle-chip" title="Hiển thị file ẩn bắt đầu bằng dấu chấm (.env, .git...)">
+                <input id="chk-hidden" type="checkbox" checked />
+                <span>.ẩn</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- SEARCH BANNER (shown when viewing deep search results) -->
+          <div id="fm-search-banner" class="fm-search-banner hidden">
+            <span id="fm-search-summary"></span>
+            <button id="btn-clear-search" type="button" class="fm-btn fm-btn-ghost fm-btn-xs">✕ Thoát tìm kiếm</button>
+          </div>
+
+          <!-- FILE LIST + DRAG/DROP OVERLAY -->
+          <div id="fm-dropzone" class="fm-list-wrap">
+            <div id="fm-drop-overlay" class="fm-drop-overlay hidden">
+              <div class="fm-drop-box">
+                <div style="font-size:32px;">⬆</div>
+                <strong>Thả file vào đây để Upload</strong>
+                <span id="fm-drop-target" class="fm-muted-sm"></span>
+              </div>
+            </div>
+            <div id="fm-file-list" class="fm-file-list">
+              <div class="fm-empty">Đang tải danh sách file...</div>
+            </div>
+          </div>
+
+          <!-- STATUS FOOTER -->
+          <div class="fm-status-bar">
+            <span id="fm-count-label">0 mục</span>
+            <span id="fm-dir-size-label"></span>
+          </div>
+        </section>
+
+        <!-- PREVIEW & CODE EDITOR STUDIO PANE -->
+        <section id="fm-studio" class="fm-studio">
+          <div id="fm-studio-empty" class="fm-studio-empty">
+            <div class="fm-studio-empty-icon">📄</div>
+            <h3>Chọn một file để xem hoặc chỉnh sửa</h3>
+            <p class="fm-muted-sm">
+              Hỗ trợ tô sáng cú pháp code, xem trước ảnh &amp; Markdown, chỉnh sửa trực tiếp (<code>Ctrl/Cmd+S</code> để lưu), tải về hoặc hỏi AGY xử lý ngay.
+            </p>
+            <div class="fm-studio-empty-actions">
+              <button id="btn-empty-new-file" type="button" class="fm-btn fm-btn-secondary fm-btn-sm">📄+ Tạo file mới</button>
+              <button id="btn-empty-upload" type="button" class="fm-btn fm-btn-secondary fm-btn-sm">⬆ Upload file</button>
+            </div>
+          </div>
+
+          <div id="fm-studio-active" class="fm-studio-active hidden">
+            <div class="fm-studio-header">
+              <div class="fm-studio-title-row">
+                <button id="btn-studio-back" type="button" class="fm-icon-btn fm-icon-btn-sm fm-mobile-only" title="Quay lại danh sách">←</button>
+                <div class="fm-studio-meta">
+                  <div class="fm-studio-name-line">
+                    <span id="fm-file-dirty" class="fm-dirty-dot hidden" title="Có thay đổi chưa lưu">●</span>
+                    <span id="fm-studio-filename" class="fm-studio-filename">file.js</span>
+                    <span id="fm-studio-lang" class="fm-badge">js</span>
+                  </div>
+                  <div id="fm-studio-sub" class="fm-studio-sub">0 B</div>
+                </div>
+              </div>
+              <div class="fm-studio-actions">
+                <button id="btn-toggle-md" type="button" class="fm-btn fm-btn-ghost fm-btn-xs hidden" title="Xem dạng Markdown">👁 MD</button>
+                <button id="btn-toggle-wrap" type="button" class="fm-btn fm-btn-ghost fm-btn-xs" title="Bật/tắt xuống dòng tự động">↩ Wrap</button>
+                <button id="btn-edit-file" type="button" class="fm-btn fm-btn-secondary fm-btn-xs">✏ Sửa</button>
+                <button id="btn-save-file" type="button" class="fm-btn fm-btn-primary fm-btn-xs hidden">💾 Lưu</button>
+                <button id="btn-cancel-edit" type="button" class="fm-btn fm-btn-ghost fm-btn-xs hidden">Hủy</button>
+                <button id="btn-copy-content" type="button" class="fm-icon-btn fm-icon-btn-sm" title="Copy nội dung file">📋</button>
+                <button id="btn-download-file" type="button" class="fm-icon-btn fm-icon-btn-sm" title="Tải file về máy">⬇</button>
+                <button id="btn-ask-agy" type="button" class="fm-btn fm-btn-secondary fm-btn-xs" title="Gửi file này cho AGY phân tích / sửa">💬 Hỏi AGY</button>
+              </div>
+            </div>
+
+            <!-- Viewer container -->
+            <div class="fm-studio-body">
+              <div id="fm-code-view" class="fm-code-view">
+                <pre><code id="fm-code-el"></code></pre>
+              </div>
+              <div id="fm-md-view" class="fm-md-view hidden"></div>
+              <div id="fm-image-view" class="fm-image-view hidden">
+                <img id="fm-image-el" alt="Preview" />
+                <div id="fm-image-meta" class="fm-muted-sm"></div>
+              </div>
+              <textarea id="fm-editor" class="fm-editor hidden" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+            </div>
+
+            <div class="fm-studio-footer">
+              <span id="fm-studio-path" class="fm-studio-path"></span>
+              <span id="fm-editor-stats" class="fm-muted-sm"></span>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- QUICK SHELL DRAWER -->
+    <section id="fm-shell-drawer" class="fm-shell-drawer hidden">
+      <div class="fm-shell-header">
+        <div class="fm-shell-title">
+          <span>&gt;_ Quick Shell</span>
+          <code id="fm-shell-cwd"></code>
+        </div>
+        <div class="fm-shell-presets">
+          <button type="button" class="fm-chip" data-cmd="ls -la">ls -la</button>
+          <button type="button" class="fm-chip" data-cmd="git status -sb">git status</button>
+          <button type="button" class="fm-chip" data-cmd="du -sh * | sort -hr | head -n 15">dung lượng</button>
+          <button id="btn-shell-clear" type="button" class="fm-icon-btn fm-icon-btn-sm" title="Xóa output">⌫</button>
+          <button id="btn-shell-close" type="button" class="fm-icon-btn fm-icon-btn-sm" title="Đóng">✕</button>
+        </div>
+      </div>
+      <div id="fm-shell-output" class="fm-shell-output"></div>
+      <form id="fm-shell-form" class="fm-shell-form">
+        <span class="fm-shell-prompt">$</span>
+        <input id="fm-shell-input" type="text" placeholder="Chạy lệnh tại thư mục đang mở..." autocomplete="off" spellcheck="false" />
+        <button id="fm-shell-run" type="submit" class="fm-btn fm-btn-primary fm-btn-xs">Chạy</button>
+      </form>
+    </section>
+
+    <!-- MOBILE ACTION SHEET (New Folder / New File / Upload / Chat Here OR Per-File Menu) -->
+    <div id="fm-sheet" class="fm-sheet hidden">
+      <div id="fm-sheet-backdrop" class="fm-sheet-backdrop"></div>
+      <div class="fm-sheet-panel">
+        <div class="fm-sheet-handle"></div>
+        <div id="fm-sheet-title" class="fm-sheet-title">Thao tác</div>
+        <div id="fm-sheet-list" class="fm-sheet-list"></div>
+      </div>
+    </div>
+
+    <div id="fm-toasts" class="fm-toasts"></div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/marked@14.1.2/marked.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.7/dist/purify.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/common.min.js"></script>
+  <script src="/files.js?v=20261209-1"></script>
+</body>
+</html>

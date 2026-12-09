@@ -33,8 +33,9 @@ A self-hosted, mobile-first web chat and remote machine control portal for **Ant
   - **Central server (`local`) is always strictly `admin`-only** ([`src/auth.js`](src/auth.js)).
   - Generate per-PC revocable **Agent Keys (`agyk_...`, SHA-256 hashed)** in the web UI or pair directly from the PC Tray Dashboard using `hotrogiaiphapso.info` credentials (`POST /api/agent-keys/pair`).
   - Set `ALLOW_REMOTE_USERS=true` in `.env` to let other users sign in and control **only** their own paired PCs (strict owner isolation).
-- **Direct Machine Control & Mobile-First iOS Safari PWA**
-  - **Quick Terminal (`>_ Shell`)** or inline `/sh <command>`, **Enhanced Workspace File Browser** (Browse, Preview, **Direct Edit & Save**, **Upload**, **Download** on both local and remote PCs), **System & AGY Quota Panel**, and **Agent Event Logs**.
+- **Dedicated Full-Page File Manager (`/files`) & Mobile-First iOS Safari PWA**
+  - **Standalone File Manager Page (`/files`)**: 2-pane IDE-style workspace on Desktop & native single-column Files app on iPhone Safari — supports **Local Server & Remote PC Agents**, clickable breadcrumbs, Workspaces & Quick Bookmarks, recursive search (`🔍 Tìm sâu`), drag-and-drop multi-file Upload, Download, **Create Folder / New File / Rename / Delete**, syntax-highlighted Code Viewer, inline **Image & Markdown Preview**, full **Code Editor (`Ctrl/Cmd+S`)**, embedded **Quick Shell**, and 1-click **"💬 Hỏi AGY"** jump to chat.
+  - **Quick Terminal (`>_ Shell`)** or inline `/sh <command>`, **System & AGY Quota Panel**, and **Agent Event Logs**.
   - Crisp light theme (with optional dark toggle), iOS Safari `visualViewport` keyboard pinning, swipe gestures, bottom sheets, and installable PWA (`manifest.webmanifest`).
 
 ---
@@ -197,6 +198,11 @@ All `/api/*` endpoints (except `/api/health`, `/api/auth/login`, and `/api/agent
 | `POST` | `/api/system/file-save` | Save edited text file (up to 4MB) on target agent |
 | `POST` | `/api/system/file-upload` | Upload a file (up to 15MB) into current directory on target agent |
 | `GET` | `/api/system/file-download` | Download a file from target agent |
+| `POST` | `/api/system/file-mkdir` | Create a new directory on target agent |
+| `POST` | `/api/system/file-create` | Create a new file on target agent |
+| `POST` | `/api/system/file-rename` | Rename/move a file or directory on target agent |
+| `POST` | `/api/system/file-delete` | Delete a file or directory (with system path guards) on target agent |
+| `GET` | `/api/system/file-search` | Recursive filename search inside directory on target agent |
 
 ---
 
@@ -220,9 +226,12 @@ antigravity-web-portal/
 │   ├── notifyService.js           # hotrogiaiphapso.info Push Events & Direct Webhook alerts
 │   └── systemService.js           # Quick shell, file browser (edit/upload/download) & telemetry
 ├── public/
-│   ├── index.html                 # Mobile-first iOS Safari PWA shell
-│   ├── app.js                     # Chat UI, Agent selector, Keys/Logs modal & rich tool cards
-│   ├── styles.css                 # Responsive light/dark theme
+│   ├── index.html                 # Mobile-first iOS Safari PWA chat shell
+│   ├── app.js                     # Chat UI, Agent selector, Keys/Logs/Notify modal & tool cards
+│   ├── styles.css                 # Responsive light/dark chat theme
+│   ├── files.html                 # Dedicated full-page File Manager (/files)
+│   ├── files.js                   # File Explorer, Code/Image/MD Studio, Editor & Shell
+│   ├── files.css                  # Responsive Desktop + iOS Safari File Manager theme
 │   ├── manifest.webmanifest       # PWA manifest
 │   ├── icon.svg                   # App icon
 │   └── robots.txt                 # Disallow search engine indexing

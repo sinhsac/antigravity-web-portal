@@ -316,6 +316,132 @@ function readFileForDownload(filePath) {
   };
 }
 
+function validateSafeEntryName(name) {
+  const clean = String(name || '').trim();
+  if (!clean || clean === '.' || clean === '..' || /[/\\]/.test(clean) || clean.length > 200) {
+    throw new Error('Tên file/thư mục không hợp lệ (không được chứa dấu / hoặc \\).');
+  }
+  return clean;
+}
+
+function createDirectory(targetDir, name) {
+  const parent = path.resolve(String(targetDir || config.defaultCwd));
+  if (!fs.existsSync(parent) || !fs.statSync(parent).isDirectory()) {
+    throw new Error(`Thư mục cha không tồn tại: ${parent}`);
+  }
+  const cleanName = validateSafeEntryName(name);
+  const fullPath = path.join(parent, cleanName);
+  if (fs.existsSync(fullPath)) {
+    throw new Error(`Đã tồn tại: ${cleanName}`);
+  }
+  fs.mkdirSync(fullPath, { recursive: false });
+  return { path: fullPath, name: cleanName, isDir: true, createdAt: new Date().toISOString() };
+}
+
+function createNewFile(targetDir, name, content = '') {
+  const parent = path.resolve(String(targetDir || config.defaultCwd));
+  if (!fs.existsSync(parent) || !fs.statSync(parent).isDirectory()) {
+    throw new Error(`Thư mục cha không tồn tại: ${parent}`);
+  }
+  const cleanName = validateSafeEntryName(name);
+  const fullPath = path.join(parent, cleanName);
+  if (fs.existsSync(fullPath)) {
+    throw new Error(`File đã tồn tại: ${cleanName}`);
+  }
+  const text = String(content ?? '');
+  fs.writeFileSync(fullPath, text, 'utf8');
+  const stat = fs.statSync(fullPath);
+  return { path: fullPath, name: cleanName, size: stat.size, createdAt: new Date().toISOString() };
+}
+
+function renamePath(oldPath, newPath) {
+  const src = path.resolve(String(oldPath || ''));
+  const dst = path.resolve(String(newPath || ''));
+  if (!src || !dst || src === dst) {
+    throw new Error('Đường dẫn nguồn hoặc đích không hợp lệ.');
+  }
+  if (!fs.existsSync(src)) {
+    throw new Error(`Không tìm thấy: ${src}`);
+  }
+  if (fs.existsSync(dst)) {
+    throw new Error(`Đích đến đã tồn tại: ${dst}`);
+  }
+  const dstParent = path.dirname(dst);
+  if (!fs.existsSync(dstParent) || !fs.statSync(dstParent).isDirectory()) {
+    throw new Error(`Thư mục đích không tồn tại: ${dstParent}`);
+  }
+  fs.renameSync(src, dst);
+  return { oldPath: src, newPath: dst, name: path.basename(dst) };
+}
+
+function deletePath(targetPath) {
+  const resolved = path.resolve(String(targetPath || ''));
+  const forbidden = new Set(['/', '/root', '/home', '/etc', '/var', '/usr', '/bin', '/sbin', os.homedir()]);
+  if (!resolved || forbidden.has(resolved) || resolved.split(path.sep).filter(Boolean).length < 2) {
+    throw new Error(`Từ chối xóa đường dẫn hệ thống quan trọng: ${resolved}`);
+  }
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`Không tìm thấy: ${resolved}`);
+  }
+  fs.rmSync(resolved, { recursive: true, force: false });
+  return { deleted: resolved };
+}
+
+function searchFiles(rootDir, query, { maxResults = 150 } = {}) {
+  const base = path.resolve(String(rootDir || config.defaultCwd));
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return { root: base, query: '', results: [] };
+  if (!fs.existsSync(base) || !fs.statSync(base).isDirectory()) {
+    throw new Error(`Thư mục tìm kiếm không tồn tại: ${base}`);
+  }
+
+  const skipDirs = new Set(['node_modules', '.git', 'vendor', '__pycache__', '.venv', 'dist', '.cache']);
+  const results = [];
+  const queue = [{ dir: base, depth: 0 }];
+  const maxDepth = 6;
+  let scannedDirs = 0;
+
+  while (queue.length > 0 && results.length < maxResults && scannedDirs < 600) {
+    const { dir, depth } = queue.shift();
+    scannedDirs++;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const d of entries) {
+      const full = path.join(dir, d.name);
+      const isDir = d.isDirectory();
+      if (d.name.toLowerCase().includes(q)) {
+        let size = 0;
+        let mtime = null;
+        try {
+          const st = fs.statSync(full);
+          size = st.size;
+          mtime = st.mtime.toISOString();
+        } catch {
+          // ignore
+        }
+        results.push({
+          name: d.name,
+          path: full,
+          relPath: path.relative(base, full),
+          isDir,
+          size,
+          mtime,
+        });
+        if (results.length >= maxResults) break;
+      }
+      if (isDir && depth < maxDepth && !skipDirs.has(d.name)) {
+        queue.push({ dir: full, depth: depth + 1 });
+      }
+    }
+  }
+
+  return { root: base, query: q, results, truncated: results.length >= maxResults || scannedDirs >= 600 };
+}
+
 module.exports = {
   listWorkspaces,
   getSystemInfo,
@@ -325,4 +451,9 @@ module.exports = {
   writeFileContent,
   saveUploadedFile,
   readFileForDownload,
+  createDirectory,
+  createNewFile,
+  renamePath,
+  deletePath,
+  searchFiles,
 };

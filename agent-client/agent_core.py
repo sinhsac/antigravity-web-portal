@@ -1105,6 +1105,103 @@ class AgentRuntime:
             "dataBase64": base64.b64encode(raw).decode("ascii"),
         }
 
+    def mkdir_path(self, target_dir: str, name: str) -> Dict[str, Any]:
+        clean = str(name or "").strip()
+        if not clean or clean in (".", "..") or "/" in clean or "\\" in clean or len(clean) > 200:
+            raise ValueError("Tên thư mục không hợp lệ.")
+        parent = Path(target_dir or self.config.get("default_cwd") or str(Path.home())).expanduser().resolve()
+        if not parent.exists() or not parent.is_dir():
+            raise ValueError(f"Thư mục cha không tồn tại: {parent}")
+        dest = parent / clean
+        if dest.exists():
+            raise ValueError(f"Đã tồn tại: {clean}")
+        dest.mkdir(parents=False, exist_ok=False)
+        self.events.log("info", "file_mkdir", f"Tạo thư mục: {dest.name}")
+        return {"path": str(dest), "name": clean, "isDir": True, "createdAt": iso_now()}
+
+    def create_file(self, target_dir: str, name: str, content: str = "") -> Dict[str, Any]:
+        clean = str(name or "").strip()
+        if not clean or clean in (".", "..") or "/" in clean or "\\" in clean or len(clean) > 200:
+            raise ValueError("Tên file không hợp lệ.")
+        parent = Path(target_dir or self.config.get("default_cwd") or str(Path.home())).expanduser().resolve()
+        if not parent.exists() or not parent.is_dir():
+            raise ValueError(f"Thư mục cha không tồn tại: {parent}")
+        dest = parent / clean
+        if dest.exists():
+            raise ValueError(f"File đã tồn tại: {clean}")
+        dest.write_text(str(content or ""), encoding="utf-8")
+        self.events.log("info", "file_create", f"Tạo file mới: {dest.name}")
+        return {"path": str(dest), "name": clean, "size": dest.stat().st_size, "createdAt": iso_now()}
+
+    def rename_path(self, old_path: str, new_path: str) -> Dict[str, Any]:
+        src = Path(old_path or "").expanduser().resolve()
+        dst = Path(new_path or "").expanduser().resolve()
+        if not src.exists():
+            raise ValueError(f"Không tìm thấy: {src}")
+        if dst.exists():
+            raise ValueError(f"Đích đến đã tồn tại: {dst}")
+        if not dst.parent.exists():
+            raise ValueError(f"Thư mục đích không tồn tại: {dst.parent}")
+        src.rename(dst)
+        self.events.log("info", "file_rename", f"Đổi tên: {src.name} -> {dst.name}")
+        return {"oldPath": str(src), "newPath": str(dst), "name": dst.name}
+
+    def delete_path(self, target_path: str) -> Dict[str, Any]:
+        target = Path(target_path or "").expanduser().resolve()
+        if len(target.parts) <= 2 or target == Path.home().resolve():
+            raise ValueError(f"Từ chối xóa đường dẫn hệ thống quan trọng: {target}")
+        if not target.exists():
+            raise ValueError(f"Không tìm thấy: {target}")
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+        self.events.log("warn", "file_delete", f"Đã xóa: {target.name}")
+        return {"deleted": str(target)}
+
+    def search_files(self, root_dir: str, query: str) -> Dict[str, Any]:
+        base = Path(root_dir or self.config.get("default_cwd") or str(Path.home())).expanduser().resolve()
+        q = str(query or "").strip().lower()
+        if not q:
+            return {"root": str(base), "query": "", "results": []}
+        if not base.exists() or not base.is_dir():
+            raise ValueError(f"Thư mục không tồn tại: {base}")
+        skip = {"node_modules", ".git", "vendor", "__pycache__", ".venv", "dist", ".cache"}
+        results = []
+        queue = [(base, 0)]
+        scanned = 0
+        while queue and len(results) < 150 and scanned < 600:
+            cur, depth = queue.pop(0)
+            scanned += 1
+            try:
+                items = list(cur.iterdir())
+            except Exception:
+                continue
+            for entry in items:
+                is_dir = entry.is_dir()
+                if q in entry.name.lower():
+                    try:
+                        st = entry.stat()
+                        size = st.st_size
+                        mtime = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+                    except Exception:
+                        size, mtime = 0, None
+                    results.append(
+                        {
+                            "name": entry.name,
+                            "path": str(entry),
+                            "relPath": str(entry.relative_to(base)),
+                            "isDir": is_dir,
+                            "size": size,
+                            "mtime": mtime,
+                        }
+                    )
+                    if len(results) >= 150:
+                        break
+                if is_dir and depth < 6 and entry.name not in skip:
+                    queue.append((entry, depth + 1))
+        return {"root": str(base), "query": q, "results": results, "truncated": len(results) >= 150 or scanned >= 600}
+
 
 def _parse_semver(tag: str) -> tuple:
     nums = [int(x) for x in re.findall(r"\d+", str(tag or ""))[:3]]

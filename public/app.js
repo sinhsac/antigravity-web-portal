@@ -521,6 +521,15 @@
     els.userRole.textContent = `${u.role || 'admin'} • ${u.plan || 'pro'} • hotrogiaiphapso.info`;
     els.userAvatar.textContent = (u.username || 'A').slice(0, 1).toUpperCase();
 
+    const qp = new URLSearchParams(window.location.search);
+    const paramAgent = qp.get('agent') || '';
+    const paramCwd = qp.get('cwd') || '';
+    const paramPrompt = qp.get('prompt') || '';
+    if (paramAgent) {
+      state.currentAgentId = paramAgent;
+      localStorage.setItem(STORAGE_AGENT_KEY, paramAgent);
+    }
+
     const saved = loadLocalPrefs();
     if (saved.mode || defaults.mode) els.selectMode.value = saved.mode || defaults.mode;
     if (saved.effort || defaults.effort) els.selectEffort.value = saved.effort || defaults.effort;
@@ -531,8 +540,9 @@
 
     // Load initial data in parallel for the selected agent
     if (state.currentAgentId) {
+      const preferredCwd = paramCwd || (state.currentAgentId === 'local' ? (saved.cwd || defaults.cwd) : '');
       await Promise.allSettled([
-        loadSystemInfo(state.currentAgentId === 'local' ? (saved.cwd || defaults.cwd) : ''),
+        loadSystemInfo(preferredCwd),
         loadModels(saved.model || defaults.model),
         loadPreferences(),
         loadConversations(),
@@ -545,6 +555,29 @@
     // Start lightweight background runs + agent status poller (4s)
     clearInterval(state.activeRunsPoller);
     state.activeRunsPoller = setInterval(pollActiveRuns, 4000);
+
+    // If user jumped here from /files with a target CWD or prompt ("Hỏi AGY về file này"), open clean composer ready to go
+    if (paramPrompt || paramCwd) {
+      startNewChat({ updateUrl: 'replace' });
+      if (paramCwd) {
+        if (!Array.from(els.selectCwd.options).some((o) => o.value === paramCwd)) {
+          const opt = document.createElement('option');
+          opt.value = paramCwd;
+          opt.textContent = paramCwd;
+          els.selectCwd.prepend(opt);
+        }
+        els.selectCwd.value = paramCwd;
+        els.terminalCwdLabel.textContent = paramCwd;
+        updateMobileMetaPill();
+        saveLocalPrefs();
+      }
+      if (paramPrompt) {
+        els.promptInput.value = paramPrompt;
+        autoResizeTextarea();
+        els.promptInput.focus();
+      }
+      return;
+    }
 
     // Restore exact session from URL (/c/<id>) first, then active background run, then last opened session
     const urlConvId = getConversationIdFromUrl();
@@ -3189,10 +3222,17 @@
     closeControlsSheet();
     openSystemModal();
   });
+  function openDedicatedFilesPage() {
+    const params = new URLSearchParams();
+    if (state.currentAgentId) params.set('agent', state.currentAgentId);
+    const cwd = els.selectCwd?.value || '';
+    if (cwd) params.set('path', cwd);
+    window.location.href = `/files?${params.toString()}`;
+  }
+
   els.btnSheetFiles?.addEventListener('click', () => {
     closeControlsSheet();
-    els.modalFiles.classList.remove('hidden');
-    loadFileDir(els.selectCwd.value || '/var/www/html/sites/sunbabe/public_html');
+    openDedicatedFilesPage();
   });
   els.btnSheetTheme?.addEventListener('click', () => {
     const cur = document.documentElement.getAttribute('data-theme') || 'light';
@@ -3362,8 +3402,7 @@
 
   els.btnOpenFiles.addEventListener('click', () => {
     closeMobileSidebar();
-    els.modalFiles.classList.remove('hidden');
-    loadFileDir(els.selectCwd.value || '/var/www/html/sites/sunbabe/public_html');
+    openDedicatedFilesPage();
   });
 
   els.btnFileUp.addEventListener('click', () => {

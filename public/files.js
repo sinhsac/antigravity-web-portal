@@ -1,0 +1,1182 @@
+(() => {
+  'use strict';
+
+  const STORAGE_TOKEN_KEY = 'myai_jwt_token';
+  const STORAGE_THEME_KEY = 'myai_theme';
+  const STORAGE_AGENT_KEY = 'myai_selected_agent';
+
+  const $ = (id) => document.getElementById(id);
+
+  const state = {
+    token: localStorage.getItem(STORAGE_TOKEN_KEY) || '',
+    agents: [],
+    currentAgentId: '',
+    currentDir: '',
+    parentDir: '',
+    entries: [],
+    searchMode: false,
+    searchResults: [],
+    searchQuery: '',
+    workspaces: [],
+    recentFiles: [],
+    activeFile: null, // { path, name, content, size, truncated, isImage, objectUrl }
+    isEditing: false,
+    isDirty: false,
+    isMdPreview: false,
+    wordWrap: false,
+    shellHistory: [],
+    shellHistoryIdx: -1,
+  };
+
+  const els = {
+    hljsTheme: $('hljs-theme'),
+    backdrop: $('fm-backdrop'),
+    sidebar: $('fm-sidebar'),
+    btnMenu: $('btn-fm-menu'),
+    btnBackChat: $('btn-back-chat'),
+    agentSelect: $('fm-agent-select'),
+    btnNewFolder: $('btn-new-folder'),
+    btnNewFile: $('btn-new-file'),
+    btnUpload: $('btn-upload'),
+    btnChatCwd: $('btn-chat-cwd'),
+    btnToggleShell: $('btn-toggle-shell'),
+    btnMobileAdd: $('btn-mobile-add'),
+    btnTheme: $('btn-theme'),
+    uploadInput: $('fm-upload-input'),
+
+    workspaces: $('fm-workspaces'),
+    shortcuts: $('fm-shortcuts'),
+    recentsSection: $('fm-recents-section'),
+    recents: $('fm-recents'),
+    hostLabel: $('fm-host-label'),
+    diskPct: $('fm-disk-pct'),
+    diskFill: $('fm-disk-fill'),
+    diskSub: $('fm-disk-sub'),
+
+    btnUp: $('btn-up'),
+    breadcrumbs: $('fm-breadcrumbs'),
+    pathForm: $('fm-path-form'),
+    pathInput: $('fm-path-input'),
+    btnCancelPath: $('btn-cancel-path'),
+    btnEditPath: $('btn-edit-path'),
+    btnCopyPath: $('btn-copy-path'),
+    btnRefresh: $('btn-refresh'),
+
+    filterInput: $('fm-filter-input'),
+    btnDeepSearch: $('btn-deep-search'),
+    sortSelect: $('fm-sort-select'),
+    chkHidden: $('chk-hidden'),
+    searchBanner: $('fm-search-banner'),
+    searchSummary: $('fm-search-summary'),
+    btnClearSearch: $('btn-clear-search'),
+
+    dropzone: $('fm-dropzone'),
+    dropOverlay: $('fm-drop-overlay'),
+    dropTarget: $('fm-drop-target'),
+    fileList: $('fm-file-list'),
+    countLabel: $('fm-count-label'),
+    dirSizeLabel: $('fm-dir-size-label'),
+
+    studio: $('fm-studio'),
+    studioEmpty: $('fm-studio-empty'),
+    studioActive: $('fm-studio-active'),
+    btnEmptyNewFile: $('btn-empty-new-file'),
+    btnEmptyUpload: $('btn-empty-upload'),
+    btnStudioBack: $('btn-studio-back'),
+    fileDirty: $('fm-file-dirty'),
+    studioFilename: $('fm-studio-filename'),
+    studioLang: $('fm-studio-lang'),
+    studioSub: $('fm-studio-sub'),
+    btnToggleMd: $('btn-toggle-md'),
+    btnToggleWrap: $('btn-toggle-wrap'),
+    btnEditFile: $('btn-edit-file'),
+    btnSaveFile: $('btn-save-file'),
+    btnCancelEdit: $('btn-cancel-edit'),
+    btnCopyContent: $('btn-copy-content'),
+    btnDownloadFile: $('btn-download-file'),
+    btnAskAgy: $('btn-ask-agy'),
+    codeView: $('fm-code-view'),
+    codeEl: $('fm-code-el'),
+    mdView: $('fm-md-view'),
+    imageView: $('fm-image-view'),
+    imageEl: $('fm-image-el'),
+    imageMeta: $('fm-image-meta'),
+    editor: $('fm-editor'),
+    studioPath: $('fm-studio-path'),
+    editorStats: $('fm-editor-stats'),
+
+    shellDrawer: $('fm-shell-drawer'),
+    shellCwd: $('fm-shell-cwd'),
+    shellOutput: $('fm-shell-output'),
+    shellForm: $('fm-shell-form'),
+    shellInput: $('fm-shell-input'),
+    shellRun: $('fm-shell-run'),
+    btnShellClear: $('btn-shell-clear'),
+    btnShellClose: $('btn-shell-close'),
+
+    sheet: $('fm-sheet'),
+    sheetBackdrop: $('fm-sheet-backdrop'),
+    sheetTitle: $('fm-sheet-title'),
+    sheetList: $('fm-sheet-list'),
+    toasts: $('fm-toasts'),
+  };
+
+  // ============================================================
+  // Helpers
+  // ============================================================
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function showToast(msg, type = 'info') {
+    const div = document.createElement('div');
+    div.className = `fm-toast fm-toast-${type}`;
+    div.textContent = msg;
+    els.toasts.appendChild(div);
+    setTimeout(() => {
+      div.style.opacity = '0';
+      div.style.transition = 'opacity 0.25s';
+      setTimeout(() => div.remove(), 260);
+    }, 3000);
+  }
+
+  function formatSize(bytes) {
+    const n = Number(bytes || 0);
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+
+  function timeAgo(iso) {
+    if (!iso) return '';
+    const diff = Math.max(0, Date.now() - new Date(iso).getTime());
+    const sec = Math.floor(diff / 1000);
+    if (sec < 60) return 'vừa xong';
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min}p trước`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr}g trước`;
+    const day = Math.floor(hr / 24);
+    if (day < 30) return `${day}n trước`;
+    return new Date(iso).toLocaleDateString('vi-VN');
+  }
+
+  function platformIcon(p, isLocal = false) {
+    if (isLocal) return '🖥';
+    const s = String(p || '').toLowerCase();
+    if (s.includes('win')) return '🪟';
+    if (s.includes('darwin') || s.includes('mac')) return '🍎';
+    if (s.includes('linux')) return '🐧';
+    return '💻';
+  }
+
+  const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'bmp']);
+  const EXT_MAP = {
+    js: { ico: '🟨', lang: 'javascript' },
+    mjs: { ico: '🟨', lang: 'javascript' },
+    cjs: { ico: '🟨', lang: 'javascript' },
+    ts: { ico: '🔷', lang: 'typescript' },
+    tsx: { ico: '🔷', lang: 'typescript' },
+    jsx: { ico: '⚛️', lang: 'javascript' },
+    py: { ico: '🐍', lang: 'python' },
+    php: { ico: '🐘', lang: 'php' },
+    html: { ico: '🌐', lang: 'xml' },
+    htm: { ico: '🌐', lang: 'xml' },
+    css: { ico: '🎨', lang: 'css' },
+    scss: { ico: '🎨', lang: 'scss' },
+    json: { ico: '🧾', lang: 'json' },
+    md: { ico: '📝', lang: 'markdown' },
+    sh: { ico: '🐚', lang: 'bash' },
+    bash: { ico: '🐚', lang: 'bash' },
+    yml: { ico: '⚙️', lang: 'yaml' },
+    yaml: { ico: '⚙️', lang: 'yaml' },
+    conf: { ico: '⚙️', lang: 'apache' },
+    ini: { ico: '⚙️', lang: 'ini' },
+    env: { ico: '🔑', lang: 'bash' },
+    sql: { ico: '🗄️', lang: 'sql' },
+    log: { ico: '📜', lang: 'plaintext' },
+    txt: { ico: '📄', lang: 'plaintext' },
+    zip: { ico: '📦', lang: 'binary' },
+    gz: { ico: '📦', lang: 'binary' },
+    tar: { ico: '📦', lang: 'binary' },
+    pdf: { ico: '📕', lang: 'binary' },
+  };
+
+  function getFileMeta(name, isDir = false) {
+    if (isDir) return { ico: '📁', ext: 'dir', lang: 'dir', isImage: false };
+    const lower = String(name || '').toLowerCase();
+    if (lower === '.env' || lower.startsWith('.env.')) return { ico: '🔑', ext: 'env', lang: 'bash', isImage: false };
+    if (lower === 'dockerfile') return { ico: '🐳', ext: 'docker', lang: 'dockerfile', isImage: false };
+    const dot = lower.lastIndexOf('.');
+    const ext = dot >= 0 ? lower.slice(dot + 1) : '';
+    if (IMAGE_EXTS.has(ext)) return { ico: '🖼', ext, lang: ext, isImage: true };
+    const found = EXT_MAP[ext];
+    return {
+      ico: found ? found.ico : '📄',
+      ext: ext || 'txt',
+      lang: found ? found.lang : 'plaintext',
+      isImage: false,
+    };
+  }
+
+  function applyTheme(theme) {
+    const next = theme === 'dark' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem(STORAGE_THEME_KEY, next);
+    els.btnTheme.textContent = next === 'dark' ? '☀️' : '🌙';
+    els.hljsTheme.href =
+      next === 'dark'
+        ? 'https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css'
+        : 'https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github.min.css';
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', next === 'dark' ? '#121722' : '#ffffff');
+  }
+
+  function syncUrl() {
+    const params = new URLSearchParams();
+    if (state.currentAgentId) params.set('agent', state.currentAgentId);
+    if (state.currentDir) params.set('path', state.currentDir);
+    const next = `/files?${params.toString()}`;
+    if (window.location.pathname + window.location.search !== next) {
+      try {
+        window.history.replaceState({}, '', next);
+      } catch {
+        // ignore
+      }
+    }
+    const chatParams = new URLSearchParams();
+    if (state.currentAgentId) chatParams.set('agent', state.currentAgentId);
+    if (state.currentDir) chatParams.set('cwd', state.currentDir);
+    els.btnBackChat.href = `/?${chatParams.toString()}`;
+  }
+
+  async function apiFetch(url, options = {}) {
+    const headers = { Accept: 'application/json', ...(options.headers || {}) };
+    if (state.token) headers.Authorization = `Bearer ${state.token}`;
+    if (state.currentAgentId && !headers['X-Agent-Id']) headers['X-Agent-Id'] = state.currentAgentId;
+    if (options.body && typeof options.body === 'object' && !(options.body instanceof FormData)) {
+      headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(options.body);
+    }
+    const res = await fetch(url, { ...options, headers });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      localStorage.removeItem(STORAGE_TOKEN_KEY);
+      window.location.href = '/';
+      throw new Error('Unauthorized');
+    }
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  function readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Không thể đọc file'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function joinPath(dir, name) {
+    const sep = dir.includes('\\') && !dir.includes('/') ? '\\' : '/';
+    if (!dir) return name;
+    if (dir.endsWith(sep)) return dir + name;
+    return dir + sep + name;
+  }
+
+  // ============================================================
+  // Sidebar, Agents & System Info
+  // ============================================================
+
+  function closeSidebar() {
+    els.sidebar.classList.remove('open');
+    els.backdrop.classList.add('hidden');
+  }
+
+  function openSheet(title, items) {
+    els.sheetTitle.textContent = title;
+    els.sheetList.innerHTML = '';
+    for (const item of items) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `fm-sheet-item${item.danger ? ' danger' : ''}`;
+      btn.innerHTML = `<span>${item.icon || ''}</span><span>${escapeHtml(item.label)}</span>`;
+      btn.addEventListener('click', () => {
+        closeSheet();
+        item.onClick();
+      });
+      els.sheetList.appendChild(btn);
+    }
+    els.sheet.classList.remove('hidden');
+  }
+
+  function closeSheet() {
+    els.sheet.classList.add('hidden');
+  }
+
+  async function loadAgents(preferredAgent) {
+    const data = await apiFetch('/api/agents');
+    state.agents = data.agents || [];
+    const online = state.agents.filter((a) => a.online);
+    const chosen =
+      online.find((a) => a.id === preferredAgent) ||
+      online.find((a) => a.id === localStorage.getItem(STORAGE_AGENT_KEY)) ||
+      online.find((a) => a.id === 'local') ||
+      online[0];
+
+    state.currentAgentId = chosen ? chosen.id : '';
+    if (state.currentAgentId) localStorage.setItem(STORAGE_AGENT_KEY, state.currentAgentId);
+
+    els.agentSelect.innerHTML = state.agents.length
+      ? state.agents
+          .map(
+            (a) =>
+              `<option value="${escapeHtml(a.id)}" ${!a.online ? 'disabled' : ''}>${a.online ? '🟢' : '⚪'} ${platformIcon(a.platform, a.isLocal)} ${escapeHtml(a.name)}</option>`
+          )
+          .join('')
+      : '<option value="">Không có máy online</option>';
+    if (state.currentAgentId) els.agentSelect.value = state.currentAgentId;
+  }
+
+  async function loadSystemContext(initialPath = '') {
+    try {
+      const info = await apiFetch('/api/system/info');
+      state.workspaces = info.workspaces || [];
+      els.hostLabel.textContent = `${info.user || ''}@${info.hostname || 'server'}`;
+      const pct = info.disk?.usePercent || '0%';
+      els.diskPct.textContent = pct;
+      els.diskFill.style.width = pct;
+      els.diskSub.textContent = `Trống ${info.disk?.avail || '?'} / ${info.disk?.size || '?'} • RAM ${info.memory?.usedPercent ?? '?'}%`;
+
+      renderSidebarLists(info);
+      const targetDir = initialPath || info.defaultCwd || state.workspaces[0]?.path || '/';
+      await loadDirectory(targetDir);
+    } catch (err) {
+      showToast('Lỗi tải thông tin máy: ' + err.message, 'error');
+      if (initialPath) await loadDirectory(initialPath);
+    }
+  }
+
+  function renderSidebarLists(info) {
+    els.workspaces.innerHTML = '';
+    for (const w of state.workspaces) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `fm-nav-item${state.currentDir === w.path ? ' active' : ''}`;
+      btn.title = w.path;
+      btn.innerHTML = `<span>📂</span><span>${escapeHtml(w.name)}</span>`;
+      btn.addEventListener('click', () => {
+        closeSidebar();
+        loadDirectory(w.path);
+      });
+      els.workspaces.appendChild(btn);
+    }
+
+    const shortcuts = [];
+    if (info?.defaultCwd) shortcuts.push({ ico: '🏠', label: 'Thư mục gốc dự án', path: info.defaultCwd });
+    const plat = String(info?.platform || '').toLowerCase();
+    if (!plat.includes('win')) {
+      shortcuts.push({ ico: '🌐', label: '/etc/apache2', path: '/etc/apache2' });
+      shortcuts.push({ ico: '📜', label: '/var/log', path: '/var/log' });
+      shortcuts.push({ ico: '🗂', label: 'Root (/)', path: '/' });
+    }
+    els.shortcuts.innerHTML = '';
+    for (const sc of shortcuts) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'fm-nav-item';
+      btn.title = sc.path;
+      btn.innerHTML = `<span>${sc.ico}</span><span>${escapeHtml(sc.label)}</span>`;
+      btn.addEventListener('click', () => {
+        closeSidebar();
+        loadDirectory(sc.path);
+      });
+      els.shortcuts.appendChild(btn);
+    }
+  }
+
+  function addRecentFile(filePath, name) {
+    state.recentFiles = [{ path: filePath, name }, ...state.recentFiles.filter((r) => r.path !== filePath)].slice(0, 8);
+    els.recentsSection.classList.toggle('hidden', state.recentFiles.length === 0);
+    els.recents.innerHTML = '';
+    for (const r of state.recentFiles) {
+      const meta = getFileMeta(r.name, false);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `fm-nav-item${state.activeFile?.path === r.path ? ' active' : ''}`;
+      btn.title = r.path;
+      btn.innerHTML = `<span>${meta.ico}</span><span>${escapeHtml(r.name)}</span>`;
+      btn.addEventListener('click', () => {
+        closeSidebar();
+        openFile(r.path, r.name);
+      });
+      els.recents.appendChild(btn);
+    }
+  }
+
+  // ============================================================
+  // Directory Explorer & Search
+  // ============================================================
+
+  async function loadDirectory(dirPath) {
+    exitSearchMode(false);
+    els.fileList.innerHTML = '<div class="fm-empty">Đang đọc thư mục...</div>';
+    try {
+      const data = await apiFetch(`/api/system/files?path=${encodeURIComponent(dirPath || '')}`);
+      state.currentDir = data.path;
+      state.parentDir = data.parent || '/';
+      state.entries = data.entries || [];
+      els.pathInput.value = data.path;
+      els.shellCwd.textContent = data.path;
+      els.dropTarget.textContent = data.path;
+      renderBreadcrumbs(data.path);
+      renderEntries();
+      syncUrl();
+      // Update active workspace highlight
+      els.workspaces.querySelectorAll('.fm-nav-item').forEach((btn) => {
+        btn.classList.toggle('active', btn.title === state.currentDir);
+      });
+    } catch (err) {
+      els.fileList.innerHTML = `<div class="fm-empty" style="color:var(--red-text);">Lỗi: ${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  function renderBreadcrumbs(fullPath) {
+    els.breadcrumbs.innerHTML = '';
+    const isWin = /^[a-zA-Z]:\\/.test(fullPath);
+    const sep = isWin ? '\\' : '/';
+    const parts = fullPath.split(sep).filter(Boolean);
+
+    if (!isWin) {
+      const rootBtn = document.createElement('button');
+      rootBtn.type = 'button';
+      rootBtn.className = `fm-crumb${parts.length === 0 ? ' active' : ''}`;
+      rootBtn.textContent = '/';
+      rootBtn.addEventListener('click', () => loadDirectory('/'));
+      els.breadcrumbs.appendChild(rootBtn);
+    }
+
+    let acc = isWin ? '' : '';
+    parts.forEach((part, idx) => {
+      if (idx > 0 || !isWin) {
+        const s = document.createElement('span');
+        s.className = 'fm-crumb-sep';
+        s.textContent = '›';
+        els.breadcrumbs.appendChild(s);
+      }
+      acc = isWin ? (idx === 0 ? `${part}\\` : joinPath(acc, part)) : `${acc}/${part}`;
+      const target = acc;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `fm-crumb${idx === parts.length - 1 ? ' active' : ''}`;
+      btn.textContent = part;
+      btn.addEventListener('click', () => loadDirectory(target));
+      els.breadcrumbs.appendChild(btn);
+    });
+    els.breadcrumbs.scrollLeft = els.breadcrumbs.scrollWidth;
+  }
+
+  function renderEntries() {
+    const showHidden = els.chkHidden.checked;
+    const filterQ = state.searchMode ? '' : els.filterInput.value.trim().toLowerCase();
+    const sortVal = els.sortSelect.value;
+
+    const source = state.searchMode ? state.searchResults : state.entries;
+    let items = source.filter((e) => {
+      if (!showHidden && e.name.startsWith('.')) return false;
+      if (filterQ && !e.name.toLowerCase().includes(filterQ)) return false;
+      return true;
+    });
+
+    items.sort((a, b) => {
+      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+      if (sortVal === 'name-desc') return b.name.localeCompare(a.name);
+      if (sortVal === 'size-desc') return (b.size || 0) - (a.size || 0);
+      if (sortVal === 'mtime-desc') return String(b.mtime || '').localeCompare(String(a.mtime || ''));
+      return a.name.localeCompare(b.name);
+    });
+
+    els.fileList.innerHTML = '';
+    const dirs = items.filter((i) => i.isDir).length;
+    const files = items.length - dirs;
+    const totalBytes = items.filter((i) => !i.isDir).reduce((acc, i) => acc + (i.size || 0), 0);
+    els.countLabel.textContent = `${dirs} thư mục • ${files} file`;
+    els.dirSizeLabel.textContent = formatSize(totalBytes);
+
+    if (!items.length) {
+      els.fileList.innerHTML = `<div class="fm-empty">${filterQ ? 'Không tìm thấy file phù hợp.' : '(Thư mục trống)'}</div>`;
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const entry of items) {
+      const meta = getFileMeta(entry.name, entry.isDir);
+      const row = document.createElement('div');
+      row.className = `fm-row${entry.isDir ? ' fm-row-dir' : ''}${state.activeFile?.path === entry.path ? ' selected' : ''}`;
+      row.innerHTML = `
+        <span class="fm-row-ico">${meta.ico}</span>
+        <div class="fm-row-main">
+          <div class="fm-row-name">${escapeHtml(entry.name)}</div>
+          <div class="fm-row-meta">
+            <span>${entry.isDir ? 'Thư mục' : formatSize(entry.size)}</span>
+            ${entry.mtime ? `<span>• ${timeAgo(entry.mtime)}</span>` : ''}
+            ${entry.relPath && entry.relPath !== entry.name ? `<span class="fm-row-rel">• ${escapeHtml(entry.relPath)}</span>` : ''}
+          </div>
+        </div>
+        <div class="fm-row-actions">
+          <button type="button" class="fm-row-act-btn fm-desktop-act btn-act-rename" title="Đổi tên">✎</button>
+          ${!entry.isDir ? '<button type="button" class="fm-row-act-btn fm-desktop-act btn-act-dl" title="Tải về">⬇</button>' : ''}
+          <button type="button" class="fm-row-act-btn fm-desktop-act danger btn-act-del" title="Xóa">🗑</button>
+          <button type="button" class="fm-row-act-btn fm-mobile-only btn-act-more" title="Thao tác">⋯</button>
+        </div>
+      `;
+
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('button')) return;
+        if (entry.isDir) {
+          loadDirectory(entry.path);
+        } else {
+          openFile(entry.path, entry.name);
+        }
+      });
+
+      row.querySelector('.btn-act-rename')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        promptRename(entry);
+      });
+      row.querySelector('.btn-act-dl')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        downloadFile(entry.path, entry.name);
+      });
+      row.querySelector('.btn-act-del')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        promptDelete(entry);
+      });
+      row.querySelector('.btn-act-more')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const actions = [];
+        if (entry.isDir) {
+          actions.push({ icon: '📂', label: 'Mở thư mục', onClick: () => loadDirectory(entry.path) });
+          actions.push({ icon: '💬', label: 'Mở Chat AGY tại đây', onClick: () => openInChat(entry.path) });
+        } else {
+          actions.push({ icon: '👁', label: 'Xem / Chỉnh sửa', onClick: () => openFile(entry.path, entry.name) });
+          actions.push({ icon: '⬇', label: 'Tải về máy', onClick: () => downloadFile(entry.path, entry.name) });
+          actions.push({ icon: '💬', label: 'Hỏi AGY về file này', onClick: () => askAgyAboutFile(entry.path) });
+        }
+        actions.push({ icon: '📋', label: 'Copy đường dẫn', onClick: () => copyText(entry.path, 'Đã copy đường dẫn!') });
+        actions.push({ icon: '✎', label: 'Đổi tên', onClick: () => promptRename(entry) });
+        actions.push({ icon: '🗑', label: 'Xóa vĩnh viễn', danger: true, onClick: () => promptDelete(entry) });
+        openSheet(entry.name, actions);
+      });
+
+      frag.appendChild(row);
+    }
+    els.fileList.appendChild(frag);
+  }
+
+  async function runDeepSearch() {
+    const q = els.filterInput.value.trim();
+    if (!q) {
+      showToast('Nhập từ khóa tên file cần tìm sâu.', 'info');
+      return;
+    }
+    els.fileList.innerHTML = '<div class="fm-empty">🔍 Đang tìm kiếm đệ quy trong các thư mục con...</div>';
+    try {
+      const data = await apiFetch(
+        `/api/system/file-search?dir=${encodeURIComponent(state.currentDir)}&q=${encodeURIComponent(q)}`
+      );
+      state.searchMode = true;
+      state.searchQuery = q;
+      state.searchResults = data.results || [];
+      els.searchSummary.textContent = `🔍 Kết quả "${q}": ${state.searchResults.length} mục${data.truncated ? ' (giới hạn 150)' : ''}`;
+      els.searchBanner.classList.remove('hidden');
+      renderEntries();
+    } catch (err) {
+      showToast('Lỗi tìm kiếm: ' + err.message, 'error');
+      exitSearchMode(true);
+    }
+  }
+
+  function exitSearchMode(rerender = true) {
+    state.searchMode = false;
+    state.searchQuery = '';
+    state.searchResults = [];
+    els.searchBanner.classList.add('hidden');
+    if (rerender) renderEntries();
+  }
+
+  // ============================================================
+  // File Studio (Code Viewer, Image Viewer, Markdown Preview & Editor)
+  // ============================================================
+
+  function checkUnsaved() {
+    if (state.isEditing && state.isDirty) {
+      return confirm('Bạn có thay đổi chưa lưu. Bạn có chắc muốn rời khỏi file này?');
+    }
+    return true;
+  }
+
+  function setEditMode(editing) {
+    state.isEditing = editing;
+    if (!editing) {
+      state.isDirty = false;
+      els.fileDirty.classList.add('hidden');
+    }
+    const isImg = Boolean(state.activeFile?.isImage);
+    els.editor.classList.toggle('hidden', !editing || isImg);
+    els.codeView.classList.toggle('hidden', editing || isImg || state.isMdPreview);
+    els.mdView.classList.toggle('hidden', editing || isImg || !state.isMdPreview);
+    els.btnEditFile.classList.toggle('hidden', editing || isImg);
+    els.btnSaveFile.classList.toggle('hidden', !editing);
+    els.btnCancelEdit.classList.toggle('hidden', !editing);
+    if (editing) {
+      els.editor.value = state.activeFile?.content || '';
+      updateEditorStats();
+      els.editor.focus();
+    }
+  }
+
+  function updateEditorStats() {
+    const val = state.isEditing ? els.editor.value : (state.activeFile?.content || '');
+    const lines = val ? val.split('\n').length : 0;
+    els.editorStats.textContent = `${lines.toLocaleString()} dòng • ${val.length.toLocaleString()} ký tự`;
+  }
+
+  function renderCodePreview() {
+    if (!state.activeFile || state.activeFile.isImage) return;
+    const meta = getFileMeta(state.activeFile.name, false);
+    els.codeEl.className = meta.lang && meta.lang !== 'plaintext' && meta.lang !== 'binary' ? `language-${meta.lang}` : '';
+    const displayText =
+      state.activeFile.content +
+      (state.activeFile.truncated ? '\n\n... [file > 256KB, chỉ hiển thị phần đầu — bấm Tải về để xem toàn bộ]' : '');
+    els.codeEl.textContent = displayText;
+    if (window.hljs && meta.lang !== 'binary' && displayText.length < 150000) {
+      try {
+        window.hljs.highlightElement(els.codeEl);
+      } catch {
+        // ignore
+      }
+    }
+    if (meta.ext === 'md' && window.marked && window.DOMPurify) {
+      els.mdView.innerHTML = window.DOMPurify.sanitize(window.marked.parse(state.activeFile.content || ''));
+    }
+    updateEditorStats();
+  }
+
+  async function openFile(filePath, fileName, { autoEdit = false } = {}) {
+    if (!checkUnsaved()) return;
+    if (state.activeFile?.objectUrl) {
+      URL.revokeObjectURL(state.activeFile.objectUrl);
+    }
+
+    const name = fileName || filePath.split(/[/\\]/).pop() || 'file';
+    const meta = getFileMeta(name, false);
+
+    state.activeFile = { path: filePath, name, content: '', size: 0, truncated: false, isImage: meta.isImage, objectUrl: null };
+    state.isMdPreview = false;
+    els.studioEmpty.classList.add('hidden');
+    els.studioActive.classList.remove('hidden');
+    els.studio.classList.add('mobile-open');
+
+    els.studioFilename.textContent = name;
+    els.studioLang.textContent = meta.ext;
+    els.studioPath.textContent = filePath;
+    els.studioSub.textContent = 'Đang tải...';
+    els.btnToggleMd.classList.toggle('hidden', meta.ext !== 'md');
+    els.btnToggleWrap.classList.toggle('hidden', meta.isImage);
+    els.btnCopyContent.classList.toggle('hidden', meta.isImage);
+    els.imageView.classList.toggle('hidden', !meta.isImage);
+    setEditMode(false);
+    addRecentFile(filePath, name);
+    renderEntries();
+
+    if (meta.isImage) {
+      els.codeView.classList.add('hidden');
+      els.mdView.classList.add('hidden');
+      els.imageMeta.textContent = 'Đang tải hình ảnh...';
+      try {
+        const headers = { Authorization: `Bearer ${state.token}` };
+        if (state.currentAgentId) headers['X-Agent-Id'] = state.currentAgentId;
+        const res = await fetch(`/api/system/file-download?path=${encodeURIComponent(filePath)}`, { headers });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        state.activeFile.objectUrl = url;
+        state.activeFile.size = blob.size;
+        els.imageEl.src = url;
+        els.studioSub.textContent = formatSize(blob.size);
+        els.imageEl.onload = () => {
+          els.imageMeta.textContent = `${els.imageEl.naturalWidth} × ${els.imageEl.naturalHeight} px • ${formatSize(blob.size)}`;
+        };
+      } catch (err) {
+        els.imageMeta.textContent = 'Không thể tải ảnh: ' + err.message;
+      }
+      return;
+    }
+
+    els.codeEl.textContent = 'Đang đọc file...';
+    try {
+      const data = await apiFetch(`/api/system/file-preview?path=${encodeURIComponent(filePath)}`);
+      state.activeFile.path = data.path || filePath;
+      state.activeFile.content = data.content || '';
+      state.activeFile.size = data.size || 0;
+      state.activeFile.truncated = Boolean(data.truncated);
+      els.studioSub.textContent = formatSize(data.size || 0) + (data.truncated ? ' (rút gọn)' : '');
+      els.btnEditFile.disabled = Boolean(data.truncated);
+      els.btnEditFile.title = data.truncated ? 'File > 256KB không hỗ trợ sửa trực tiếp' : 'Chỉnh sửa file';
+      renderCodePreview();
+      if (autoEdit && !data.truncated) {
+        setEditMode(true);
+      }
+    } catch (err) {
+      els.codeEl.textContent = 'Lỗi đọc file: ' + err.message;
+      els.studioSub.textContent = 'Lỗi';
+    }
+  }
+
+  async function saveActiveFile() {
+    if (!state.activeFile?.path || !state.isEditing) return;
+    const content = els.editor.value;
+    els.btnSaveFile.disabled = true;
+    els.btnSaveFile.textContent = 'Đang lưu...';
+    try {
+      const res = await apiFetch('/api/system/file-save', {
+        method: 'POST',
+        body: { path: state.activeFile.path, content },
+      });
+      state.activeFile.content = content;
+      state.activeFile.size = res.size ?? content.length;
+      els.studioSub.textContent = formatSize(state.activeFile.size);
+      state.isDirty = false;
+      els.fileDirty.classList.add('hidden');
+      renderCodePreview();
+      showToast(`Đã lưu ${state.activeFile.name}!`, 'success');
+      // Refresh entry size/mtime in list quietly
+      loadDirectory(state.currentDir);
+    } catch (err) {
+      showToast('Lỗi lưu file: ' + err.message, 'error');
+    } finally {
+      els.btnSaveFile.disabled = false;
+      els.btnSaveFile.textContent = '💾 Lưu';
+    }
+  }
+
+  // ============================================================
+  // File CRUD Actions (Mkdir, New File, Rename, Delete, Upload, Download)
+  // ============================================================
+
+  async function promptNewFolder() {
+    const name = prompt('Nhập tên thư mục mới:');
+    if (!name || !name.trim()) return;
+    try {
+      await apiFetch('/api/system/file-mkdir', {
+        method: 'POST',
+        body: { dir: state.currentDir, name: name.trim() },
+      });
+      showToast(`Đã tạo thư mục "${name.trim()}"`, 'success');
+      await loadDirectory(state.currentDir);
+    } catch (err) {
+      showToast('Lỗi tạo thư mục: ' + err.message, 'error');
+    }
+  }
+
+  async function promptNewFile() {
+    const name = prompt('Nhập tên file mới (VD: notes.md, script.sh):');
+    if (!name || !name.trim()) return;
+    try {
+      const res = await apiFetch('/api/system/file-create', {
+        method: 'POST',
+        body: { dir: state.currentDir, name: name.trim(), content: '' },
+      });
+      showToast(`Đã tạo file "${name.trim()}"`, 'success');
+      await loadDirectory(state.currentDir);
+      if (res.path) {
+        await openFile(res.path, res.name || name.trim(), { autoEdit: true });
+      }
+    } catch (err) {
+      showToast('Lỗi tạo file: ' + err.message, 'error');
+    }
+  }
+
+  async function promptRename(entry) {
+    const nextName = prompt(`Đổi tên "${entry.name}" thành:`, entry.name);
+    if (!nextName || !nextName.trim() || nextName.trim() === entry.name) return;
+    const parent = entry.path.slice(0, entry.path.length - entry.name.length).replace(/[/\\]+$/, '') || '/';
+    const newPath = joinPath(parent, nextName.trim());
+    try {
+      await apiFetch('/api/system/file-rename', {
+        method: 'POST',
+        body: { oldPath: entry.path, newPath },
+      });
+      showToast(`Đã đổi tên thành "${nextName.trim()}"`, 'success');
+      if (state.activeFile?.path === entry.path) {
+        state.activeFile.path = newPath;
+        state.activeFile.name = nextName.trim();
+        els.studioFilename.textContent = nextName.trim();
+        els.studioPath.textContent = newPath;
+      }
+      await loadDirectory(state.currentDir);
+    } catch (err) {
+      showToast('Lỗi đổi tên: ' + err.message, 'error');
+    }
+  }
+
+  async function promptDelete(entry) {
+    const label = entry.isDir ? `thư mục "${entry.name}" và toàn bộ nội dung bên trong` : `file "${entry.name}"`;
+    if (!confirm(`Xóa vĩnh viễn ${label}? Hành động này không thể hoàn tác!`)) return;
+    try {
+      await apiFetch('/api/system/file-delete', {
+        method: 'POST',
+        body: { path: entry.path },
+      });
+      showToast(`Đã xóa "${entry.name}"`, 'info');
+      if (state.activeFile?.path === entry.path) {
+        state.activeFile = null;
+        els.studioActive.classList.add('hidden');
+        els.studioEmpty.classList.remove('hidden');
+        els.studio.classList.remove('mobile-open');
+      }
+      await loadDirectory(state.currentDir);
+    } catch (err) {
+      showToast('Lỗi xóa: ' + err.message, 'error');
+    }
+  }
+
+  async function uploadFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    let okCount = 0;
+    for (const f of files) {
+      if (f.size > 15 * 1024 * 1024) {
+        showToast(`"${f.name}" lớn hơn 15MB, bỏ qua.`, 'error');
+        continue;
+      }
+      try {
+        const dataBase64 = await readFileAsBase64(f);
+        await apiFetch('/api/system/file-upload', {
+          method: 'POST',
+          body: { dir: state.currentDir, filename: f.name, dataBase64 },
+        });
+        okCount++;
+      } catch (err) {
+        showToast(`Lỗi upload "${f.name}": ${err.message}`, 'error');
+      }
+    }
+    if (okCount > 0) {
+      showToast(`Đã upload thành công ${okCount} file!`, 'success');
+      await loadDirectory(state.currentDir);
+    }
+  }
+
+  async function downloadFile(filePath, fileName) {
+    try {
+      const headers = { Authorization: `Bearer ${state.token}` };
+      if (state.currentAgentId) headers['X-Agent-Id'] = state.currentAgentId;
+      const res = await fetch(`/api/system/file-download?path=${encodeURIComponent(filePath)}`, { headers });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.error || `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName || filePath.split(/[/\\]/).pop() || 'file';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      showToast('Lỗi tải file: ' + err.message, 'error');
+    }
+  }
+
+  function copyText(text, successMsg = 'Đã copy!') {
+    navigator.clipboard?.writeText(String(text || ''));
+    showToast(successMsg, 'success');
+  }
+
+  function openInChat(dirPath, promptText = '') {
+    const params = new URLSearchParams();
+    if (state.currentAgentId) params.set('agent', state.currentAgentId);
+    if (dirPath) params.set('cwd', dirPath);
+    if (promptText) params.set('prompt', promptText);
+    window.location.href = `/?${params.toString()}`;
+  }
+
+  function askAgyAboutFile(filePath) {
+    const dir = filePath.replace(/[/\\][^/\\]+$/, '') || state.currentDir;
+    openInChat(dir, `Hãy đọc và phân tích file sau giúp tôi:\n- \`${filePath}\``);
+  }
+
+  // ============================================================
+  // Quick Shell Drawer
+  // ============================================================
+
+  async function runShell(cmd) {
+    const command = String(cmd || '').trim();
+    if (!command) return;
+    state.shellHistory.push(command);
+    state.shellHistoryIdx = state.shellHistory.length;
+    els.shellRun.disabled = true;
+
+    const entry = document.createElement('div');
+    entry.style.marginBottom = '10px';
+    entry.innerHTML = `<div style="color:var(--primary);font-weight:600;">$ ${escapeHtml(command)}</div><div class="fm-muted-sm">Đang chạy...</div>`;
+    els.shellOutput.appendChild(entry);
+    els.shellOutput.scrollTop = els.shellOutput.scrollHeight;
+
+    try {
+      const res = await apiFetch('/api/system/exec', {
+        method: 'POST',
+        body: { command, cwd: state.currentDir },
+      });
+      const out = [res.stdout, res.stderr].filter(Boolean).join('\n') || '(không có output)';
+      entry.innerHTML = `
+        <div style="color:var(--primary);font-weight:600;">$ ${escapeHtml(command)}</div>
+        <div style="${res.exitCode !== 0 ? 'color:var(--red-text);' : ''}">${escapeHtml(out)}</div>
+        <div class="fm-muted-sm">[exit ${res.exitCode} • ${res.durationMs}ms]</div>
+      `;
+    } catch (err) {
+      entry.innerHTML = `<div style="color:var(--primary);font-weight:600;">$ ${escapeHtml(command)}</div><div style="color:var(--red-text);">${escapeHtml(err.message)}</div>`;
+    } finally {
+      els.shellRun.disabled = false;
+      els.shellOutput.scrollTop = els.shellOutput.scrollHeight;
+    }
+  }
+
+  // ============================================================
+  // Event Bindings
+  // ============================================================
+
+  els.btnTheme.addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme') || 'light';
+    applyTheme(cur === 'light' ? 'dark' : 'light');
+  });
+
+  els.btnMenu.addEventListener('click', () => {
+    const open = els.sidebar.classList.toggle('open');
+    els.backdrop.classList.toggle('hidden', !open);
+  });
+  els.backdrop.addEventListener('click', closeSidebar);
+  els.sheetBackdrop.addEventListener('click', closeSheet);
+
+  els.agentSelect.addEventListener('change', async () => {
+    if (!checkUnsaved()) {
+      els.agentSelect.value = state.currentAgentId;
+      return;
+    }
+    state.currentAgentId = els.agentSelect.value;
+    localStorage.setItem(STORAGE_AGENT_KEY, state.currentAgentId);
+    state.activeFile = null;
+    els.studioActive.classList.add('hidden');
+    els.studioEmpty.classList.remove('hidden');
+    els.studio.classList.remove('mobile-open');
+    await loadSystemContext('');
+  });
+
+  els.btnNewFolder.addEventListener('click', promptNewFolder);
+  els.btnNewFile.addEventListener('click', promptNewFile);
+  els.btnEmptyNewFile.addEventListener('click', promptNewFile);
+  els.btnUpload.addEventListener('click', () => els.uploadInput.click());
+  els.btnEmptyUpload.addEventListener('click', () => els.uploadInput.click());
+  els.uploadInput.addEventListener('change', () => {
+    uploadFiles(els.uploadInput.files);
+    els.uploadInput.value = '';
+  });
+  els.btnChatCwd.addEventListener('click', () => openInChat(state.currentDir));
+
+  els.btnMobileAdd.addEventListener('click', () => {
+    openSheet(`Thư mục: ${state.currentDir.split(/[/\\]/).filter(Boolean).pop() || '/'}`, [
+      { icon: '📁', label: 'Tạo thư mục mới', onClick: promptNewFolder },
+      { icon: '📄', label: 'Tạo file mới', onClick: promptNewFile },
+      { icon: '⬆', label: 'Upload file lên đây', onClick: () => els.uploadInput.click() },
+      { icon: '💬', label: 'Mở Chat AGY tại thư mục này', onClick: () => openInChat(state.currentDir) },
+    ]);
+  });
+
+  // Path & Breadcrumbs
+  els.btnUp.addEventListener('click', () => loadDirectory(state.parentDir || '/'));
+  els.btnRefresh.addEventListener('click', () => loadDirectory(state.currentDir));
+  els.btnCopyPath.addEventListener('click', () => copyText(state.currentDir, 'Đã copy đường dẫn thư mục!'));
+  els.btnEditPath.addEventListener('click', () => {
+    els.breadcrumbs.classList.add('hidden');
+    els.btnEditPath.classList.add('hidden');
+    els.pathForm.classList.remove('hidden');
+    els.pathInput.value = state.currentDir;
+    els.pathInput.focus();
+    els.pathInput.select();
+  });
+  els.btnCancelPath.addEventListener('click', () => {
+    els.pathForm.classList.add('hidden');
+    els.breadcrumbs.classList.remove('hidden');
+    els.btnEditPath.classList.remove('hidden');
+  });
+  els.pathForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const p = els.pathInput.value.trim();
+    els.btnCancelPath.click();
+    if (p) loadDirectory(p);
+  });
+
+  // Filter, Sort & Deep Search
+  els.filterInput.addEventListener('input', () => {
+    if (!state.searchMode) renderEntries();
+  });
+  els.filterInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      runDeepSearch();
+    }
+  });
+  els.btnDeepSearch.addEventListener('click', runDeepSearch);
+  els.btnClearSearch.addEventListener('click', () => {
+    els.filterInput.value = '';
+    exitSearchMode(true);
+  });
+  els.sortSelect.addEventListener('change', renderEntries);
+  els.chkHidden.addEventListener('change', renderEntries);
+
+  // Drag & Drop Upload
+  let dragDepth = 0;
+  els.dropzone.addEventListener('dragenter', (e) => {
+    e.preventDefault();
+    dragDepth++;
+    els.dropOverlay.classList.remove('hidden');
+  });
+  els.dropzone.addEventListener('dragover', (e) => e.preventDefault());
+  els.dropzone.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) els.dropOverlay.classList.add('hidden');
+  });
+  els.dropzone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    els.dropOverlay.classList.add('hidden');
+    if (e.dataTransfer?.files?.length) uploadFiles(e.dataTransfer.files);
+  });
+
+  // Studio Viewer & Editor Events
+  els.btnStudioBack.addEventListener('click', () => {
+    if (!checkUnsaved()) return;
+    setEditMode(false);
+    els.studio.classList.remove('mobile-open');
+  });
+  els.btnEditFile.addEventListener('click', () => setEditMode(true));
+  els.btnCancelEdit.addEventListener('click', () => {
+    if (!checkUnsaved()) return;
+    setEditMode(false);
+  });
+  els.btnSaveFile.addEventListener('click', saveActiveFile);
+  els.btnToggleMd.addEventListener('click', () => {
+    state.isMdPreview = !state.isMdPreview;
+    els.btnToggleMd.textContent = state.isMdPreview ? '💻 Code' : '👁 MD';
+    if (!state.isEditing) {
+      els.codeView.classList.toggle('hidden', state.isMdPreview);
+      els.mdView.classList.toggle('hidden', !state.isMdPreview);
+    }
+  });
+  els.btnToggleWrap.addEventListener('click', () => {
+    state.wordWrap = !state.wordWrap;
+    els.codeView.classList.toggle('wrap', state.wordWrap);
+    els.editor.style.whiteSpace = state.wordWrap ? 'pre-wrap' : 'pre';
+  });
+  els.btnCopyContent.addEventListener('click', () => {
+    if (!state.activeFile) return;
+    copyText(state.isEditing ? els.editor.value : state.activeFile.content, 'Đã copy nội dung file!');
+  });
+  els.btnDownloadFile.addEventListener('click', () => {
+    if (state.activeFile) downloadFile(state.activeFile.path, state.activeFile.name);
+  });
+  els.btnAskAgy.addEventListener('click', () => {
+    if (state.activeFile) askAgyAboutFile(state.activeFile.path);
+  });
+
+  els.editor.addEventListener('input', () => {
+    state.isDirty = els.editor.value !== (state.activeFile?.content || '');
+    els.fileDirty.classList.toggle('hidden', !state.isDirty);
+    updateEditorStats();
+  });
+  els.editor.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      saveActiveFile();
+      return;
+    }
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const start = els.editor.selectionStart;
+      const end = els.editor.selectionEnd;
+      els.editor.value = els.editor.value.slice(0, start) + '  ' + els.editor.value.slice(end);
+      els.editor.selectionStart = els.editor.selectionEnd = start + 2;
+      els.editor.dispatchEvent(new Event('input'));
+    }
+  });
+
+  // Shell Drawer Events
+  els.btnToggleShell.addEventListener('click', () => {
+    els.shellDrawer.classList.toggle('hidden');
+    if (!els.shellDrawer.classList.contains('hidden')) els.shellInput.focus();
+  });
+  els.btnShellClose.addEventListener('click', () => els.shellDrawer.classList.add('hidden'));
+  els.btnShellClear.addEventListener('click', () => (els.shellOutput.innerHTML = ''));
+  els.shellForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const cmd = els.shellInput.value.trim();
+    if (!cmd) return;
+    els.shellInput.value = '';
+    runShell(cmd);
+  });
+  els.shellInput.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowUp' && state.shellHistory.length > 0) {
+      e.preventDefault();
+      state.shellHistoryIdx = Math.max(0, state.shellHistoryIdx - 1);
+      els.shellInput.value = state.shellHistory[state.shellHistoryIdx] || '';
+    } else if (e.key === 'ArrowDown' && state.shellHistory.length > 0) {
+      e.preventDefault();
+      state.shellHistoryIdx = Math.min(state.shellHistory.length, state.shellHistoryIdx + 1);
+      els.shellInput.value = state.shellHistory[state.shellHistoryIdx] || '';
+    }
+  });
+  document.querySelectorAll('.fm-shell-presets .fm-chip').forEach((btn) => {
+    btn.addEventListener('click', () => runShell(btn.dataset.cmd));
+  });
+
+  window.addEventListener('beforeunload', (e) => {
+    if (state.isEditing && state.isDirty) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+
+  // ============================================================
+  // Boot
+  // ============================================================
+
+  async function boot() {
+    applyTheme(localStorage.getItem(STORAGE_THEME_KEY) || 'light');
+    if (!state.token) {
+      window.location.href = '/';
+      return;
+    }
+    const qp = new URLSearchParams(window.location.search);
+    const paramAgent = qp.get('agent') || '';
+    const paramPath = qp.get('path') || '';
+
+    try {
+      await apiFetch('/api/auth/me');
+      await loadAgents(paramAgent);
+      await loadSystemContext(paramPath);
+    } catch (err) {
+      showToast('Không thể khởi tạo File Manager: ' + err.message, 'error');
+    }
+  }
+
+  boot();
+})();
