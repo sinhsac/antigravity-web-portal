@@ -227,11 +227,16 @@ antigravity-web-portal/
 │   └── systemService.js           # Quick shell, file browser (edit/upload/download) & telemetry
 ├── public/
 │   ├── index.html                 # Mobile-first iOS Safari PWA chat shell
-│   ├── app.js                     # Chat UI, Agent selector, Keys/Logs/Notify modal & tool cards
+│   ├── app.js                     # Chat UI, Agent selector, rich tool cards & page nav
 │   ├── styles.css                 # Responsive light/dark chat theme
 │   ├── files.html                 # Dedicated full-page File Manager (/files)
 │   ├── files.js                   # File Explorer, Code/Image/MD Studio, Editor & Shell
 │   ├── files.css                  # Responsive Desktop + iOS Safari File Manager theme
+│   ├── server.html                # Dedicated Server, PM2, AGY Quota & Cloud Services (/server)
+│   ├── agents.html                # Dedicated PC Agents, Keys, Event Logs & Webhooks (/agents, /notifications)
+│   ├── prompts.html               # Dedicated Quick Prompts Studio (/prompts)
+│   ├── pages.js                   # Shared controller for /server, /agents and /prompts
+│   ├── pages.css                  # Shared responsive multi-page theme (Desktop + iOS Safari)
 │   ├── manifest.webmanifest       # PWA manifest
 │   ├── icon.svg                   # App icon
 │   └── robots.txt                 # Disallow search engine indexing

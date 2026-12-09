@@ -324,89 +324,7 @@
     </main>
   </div>
 
-  <!-- MODAL: SYSTEM, QUOTA & HOTROGIAIPHAPSO SERVICES -->
-  <div id="modal-system" class="modal hidden">
-    <div class="modal-backdrop" data-close="modal-system"></div>
-    <div class="modal-dialog modal-lg">
-      <div class="modal-header">
-        <h3>Máy chủ, AGY Quota &amp; hotrogiaiphapso.info</h3>
-        <button class="icon-btn" data-close="modal-system">✕</button>
-      </div>
-      <div id="modal-system-body" class="modal-body">
-        <div class="muted">Đang tải dữ liệu...</div>
-      </div>
-    </div>
-  </div>
-
-  <!-- MODAL: FILE BROWSER -->
-  <div id="modal-files" class="modal hidden">
-    <div class="modal-backdrop" data-close="modal-files"></div>
-    <div class="modal-dialog modal-lg">
-      <div class="modal-header">
-        <h3>Duyệt thư mục máy chủ</h3>
-        <button class="icon-btn" data-close="modal-files">✕</button>
-      </div>
-      <div class="modal-body">
-        <div class="file-nav">
-          <button id="btn-file-up" class="btn btn-secondary btn-xs">⬆ Lên</button>
-          <input id="file-path-input" type="text" class="file-path-input" />
-          <button id="btn-file-go" class="btn btn-secondary btn-xs">Đi tới</button>
-          <input id="file-upload-input" type="file" multiple class="hidden" />
-          <button id="btn-file-upload" class="btn btn-secondary btn-xs" title="Tải file lên thư mục này">⬆ Upload</button>
-          <button id="btn-file-set-cwd" class="btn btn-primary btn-xs">Đặt CWD</button>
-        </div>
-        <div id="file-list" class="file-list"></div>
-        <div id="file-preview-wrap" class="file-preview-wrap hidden">
-          <div class="file-preview-header">
-            <code id="file-preview-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></code>
-            <div style="display:flex;gap:5px;align-items:center;flex-shrink:0;">
-              <button id="btn-file-edit" type="button" class="btn btn-secondary btn-xs">✏ Sửa</button>
-              <button id="btn-file-save" type="button" class="btn btn-primary btn-xs hidden">💾 Lưu</button>
-              <button id="btn-file-cancel-edit" type="button" class="btn btn-ghost btn-xs hidden">Hủy</button>
-              <button id="btn-file-download" type="button" class="btn btn-secondary btn-xs">⬇ Tải</button>
-              <button id="btn-close-preview" type="button" class="icon-btn icon-btn-xs">✕</button>
-            </div>
-          </div>
-          <pre id="file-preview-content" class="file-preview-content"></pre>
-          <textarea id="file-editor-textarea" class="file-editor-textarea hidden" spellcheck="false"></textarea>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- MODAL: AGENTS, KEYS & EVENT LOGS -->
-  <div id="modal-agents" class="modal hidden">
-    <div class="modal-backdrop" data-close="modal-agents"></div>
-    <div class="modal-dialog modal-lg">
-      <div class="modal-header">
-        <h3>🤖 Remote PC Agents, Keys &amp; Event Logs</h3>
-        <button class="icon-btn" data-close="modal-agents">✕</button>
-      </div>
-      <div class="modal-tabs">
-        <button type="button" class="modal-tab active" data-agent-tab="agents">Máy kết nối</button>
-        <button type="button" class="modal-tab" data-agent-tab="keys">Agent Keys</button>
-        <button type="button" class="modal-tab" data-agent-tab="logs">Event Logs</button>
-        <button type="button" class="modal-tab" data-agent-tab="notify">🔔 Thông báo</button>
-      </div>
-      <div id="modal-agents-body" class="modal-body">
-        <div class="muted">Đang tải...</div>
-      </div>
-    </div>
-  </div>
-
-  <!-- MODAL: QUICK PROMPTS MANAGER -->
-  <div id="modal-prompts" class="modal hidden">
-    <div class="modal-backdrop" data-close="modal-prompts"></div>
-    <div class="modal-dialog modal-lg">
-      <div class="modal-header">
-        <h3>✎ Tùy biến Tác vụ nhanh (Quick Prompts)</h3>
-        <button class="icon-btn" data-close="modal-prompts">✕</button>
-      </div>
-      <div id="modal-prompts-body" class="modal-body"></div>
-    </div>
-  </div>
-
-  <!-- MODAL: ARTIFACT PREVIEW -->
+  <!-- MODAL: ARTIFACT PREVIEW (inline message artifact viewer) -->
   <div id="modal-artifact" class="modal hidden">
     <div class="modal-backdrop" data-close="modal-artifact"></div>
     <div class="modal-dialog modal-lg">
@@ -441,6 +359,6 @@
   <script src="https://cdn.jsdelivr.net/npm/marked@14.1.2/marked.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.7/dist/purify.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/common.min.js"></script>
-  <script src="/app.js?v=20261209-6"></script>
+  <script src="/app.js?v=20261209-7"></script>
 </body>
 </html>

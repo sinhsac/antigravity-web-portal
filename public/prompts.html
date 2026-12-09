@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#ffffff" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>MyAI • Quản lý Tác vụ nhanh (Quick Prompts)</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/pages.css?v=20261209-1" />
+</head>
+<body data-page="prompts">
+  <header class="pg-header">
+    <div class="pg-header-top">
+      <div class="pg-header-left">
+        <a id="nav-back-chat" href="/" class="btn btn-ghost btn-xs">← Chat</a>
+        <div class="pg-brand">
+          <span class="pg-logo">AGY</span>
+          <span>MyAI Console</span>
+        </div>
+      </div>
+      <div class="pg-header-right">
+        <select id="pg-agent-select" class="pg-select" title="Chọn máy chủ / PC Agent"></select>
+        <button id="btn-pg-theme" type="button" class="icon-btn" title="Đổi giao diện Sáng / Tối">🌙</button>
+      </div>
+    </div>
+    <nav class="pg-nav">
+      <a class="pg-nav-link" data-nav="chat" href="/">💬 Chat</a>
+      <a class="pg-nav-link" data-nav="files" href="/files">📁 Files</a>
+      <a class="pg-nav-link" data-nav="server" href="/server">⚙ Server</a>
+      <a class="pg-nav-link" data-nav="agents" href="/agents">🤖 Agents &amp; 🔔</a>
+      <a class="pg-nav-link active" data-nav="prompts" href="/prompts">⚡ Prompts</a>
+    </nav>
+  </header>
+
+  <main class="pg-main">
+    <div class="pg-title-row">
+      <div>
+        <h1>⚡ Quản lý Tác vụ nhanh (Quick Prompts)</h1>
+        <p class="pg-subtitle">Tạo, chỉnh sửa hoặc chạy ngay các mẫu lệnh thường dùng — tự động đồng bộ lên hotrogiaiphapso.info</p>
+      </div>
+    </div>
+
+    <div class="pg-grid-2" style="align-items:start;">
+      <section class="pg-card">
+        <h2 id="prompt-form-heading" class="pg-card-title">+ Thêm tác vụ nhanh mới</h2>
+        <form id="prompt-form" class="pg-form">
+          <input id="pf-edit-idx" type="hidden" value="-1" />
+          <label class="field">
+            <span>Tên ngắn hiển thị</span>
+            <input id="pf-label" type="text" required maxlength="80" placeholder="VD: Kiểm tra sức khỏe Server &amp; PM2" />
+          </label>
+          <label class="field">
+            <span>Nội dung Prompt gửi cho AGY</span>
+            <textarea id="pf-prompt" rows="5" required maxlength="2000" placeholder="Nhập chỉ dẫn chi tiết cho AGY..."></textarea>
+          </label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button id="pf-submit" type="submit" class="btn btn-primary btn-sm">💾 Lưu tác vụ</button>
+            <button id="pf-cancel" type="button" class="btn btn-ghost btn-sm hidden">Hủy sửa</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="pg-card">
+        <div class="pg-card-head">
+          <h2 id="prompts-count-title" class="pg-card-title">Danh sách hiện có</h2>
+        </div>
+        <div id="prompts-list" class="item-list">
+          <div class="muted">Đang tải...</div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <div id="pg-toasts" class="pg-toasts"></div>
+  <script src="/pages.js?v=20261209-1"></script>
+</body>
+</html>

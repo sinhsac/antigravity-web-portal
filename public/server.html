@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#ffffff" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>MyAI • Máy chủ, PM2 &amp; Quota</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/pages.css?v=20261209-1" />
+</head>
+<body data-page="server">
+  <header class="pg-header">
+    <div class="pg-header-top">
+      <div class="pg-header-left">
+        <a id="nav-back-chat" href="/" class="btn btn-ghost btn-xs">← Chat</a>
+        <div class="pg-brand">
+          <span class="pg-logo">AGY</span>
+          <span>MyAI Console</span>
+        </div>
+      </div>
+      <div class="pg-header-right">
+        <select id="pg-agent-select" class="pg-select" title="Chọn máy chủ / PC Agent"></select>
+        <button id="btn-pg-theme" type="button" class="icon-btn" title="Đổi giao diện Sáng / Tối">🌙</button>
+      </div>
+    </div>
+    <nav class="pg-nav">
+      <a class="pg-nav-link" data-nav="chat" href="/">💬 Chat</a>
+      <a class="pg-nav-link" data-nav="files" href="/files">📁 Files</a>
+      <a class="pg-nav-link active" data-nav="server" href="/server">⚙ Server</a>
+      <a class="pg-nav-link" data-nav="agents" href="/agents">🤖 Agents &amp; 🔔</a>
+      <a class="pg-nav-link" data-nav="prompts" href="/prompts">⚡ Prompts</a>
+    </nav>
+  </header>
+
+  <main class="pg-main">
+    <div class="pg-title-row">
+      <div>
+        <h1>⚙ Máy chủ, PM2 &amp; AGY Quota</h1>
+        <p id="srv-subtitle" class="pg-subtitle">Theo dõi tài nguyên máy, tiến trình PM2, hạn mức AGY và dịch vụ hotrogiaiphapso.info</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button id="btn-srv-sync" type="button" class="btn btn-secondary btn-sm">☁ Đồng bộ Cloud</button>
+        <button id="btn-srv-refresh" type="button" class="btn btn-primary btn-sm">↻ Tải lại</button>
+      </div>
+    </div>
+
+    <div id="srv-content" style="display:flex;flex-direction:column;gap:16px;">
+      <div class="pg-card"><div class="muted">Đang tải dữ liệu máy chủ...</div></div>
+    </div>
+  </main>
+
+  <div id="pg-toasts" class="pg-toasts"></div>
+  <script src="/pages.js?v=20261209-1"></script>
+</body>
+</html>

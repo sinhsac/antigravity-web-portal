@@ -1,0 +1,935 @@
+(() => {
+  'use strict';
+
+  const STORAGE_TOKEN_KEY = 'myai_jwt_token';
+  const STORAGE_THEME_KEY = 'myai_theme';
+  const STORAGE_AGENT_KEY = 'myai_selected_agent';
+
+  const $ = (id) => document.getElementById(id);
+  const pageType = document.body.dataset.page || 'server';
+
+  const state = {
+    token: localStorage.getItem(STORAGE_TOKEN_KEY) || '',
+    user: null,
+    isAdmin: false,
+    agents: [],
+    currentAgentId: '',
+    activeTab: 'agents',
+    logFilter: 'all',
+    lastCreatedKey: null,
+    quickPrompts: [],
+  };
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function showToast(msg, type = 'info') {
+    const c = $('pg-toasts');
+    if (!c) return;
+    const div = document.createElement('div');
+    div.className = `pg-toast pg-toast-${type}`;
+    div.textContent = msg;
+    c.appendChild(div);
+    setTimeout(() => {
+      div.style.opacity = '0';
+      div.style.transition = 'opacity 0.25s';
+      setTimeout(() => div.remove(), 260);
+    }, 3200);
+  }
+
+  function timeAgo(iso) {
+    if (!iso) return '';
+    const diff = Math.max(0, Date.now() - new Date(iso).getTime());
+    const sec = Math.floor(diff / 1000);
+    if (sec < 60) return 'vừa xong';
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min}p trước`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr}g trước`;
+    const day = Math.floor(hr / 24);
+    if (day < 30) return `${day}n trước`;
+    return new Date(iso).toLocaleDateString('vi-VN');
+  }
+
+  function formatUptime(sec) {
+    const n = Number(sec || 0);
+    const d = Math.floor(n / 86400);
+    const h = Math.floor((n % 86400) / 3600);
+    const m = Math.floor((n % 3600) / 60);
+    if (d > 0) return `${d}d ${h}h`;
+    if (h > 0) return `${h}h ${m}m`;
+    return `${m}m`;
+  }
+
+  function platformIcon(p, isLocal = false) {
+    if (isLocal) return '🖥';
+    const s = String(p || '').toLowerCase();
+    if (s.includes('win')) return '🪟';
+    if (s.includes('darwin') || s.includes('mac')) return '🍎';
+    if (s.includes('linux')) return '🐧';
+    return '💻';
+  }
+
+  function applyTheme(theme) {
+    const next = theme === 'dark' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem(STORAGE_THEME_KEY, next);
+    const btn = $('btn-pg-theme');
+    if (btn) btn.textContent = next === 'dark' ? '☀️' : '🌙';
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', next === 'dark' ? '#121722' : '#ffffff');
+  }
+
+  function syncNavLinks() {
+    const q = state.currentAgentId ? `?agent=${encodeURIComponent(state.currentAgentId)}` : '';
+    const back = $('nav-back-chat');
+    if (back) back.href = `/${q}`;
+    document.querySelectorAll('.pg-nav-link').forEach((a) => {
+      const k = a.dataset.nav;
+      if (k === 'chat') a.href = `/${q}`;
+      else if (k === 'files') a.href = `/files${q}`;
+      else if (k === 'server') a.href = `/server${q}`;
+      else if (k === 'agents') a.href = `/agents${q}`;
+      else if (k === 'prompts') a.href = `/prompts${q}`;
+    });
+  }
+
+  async function apiFetch(url, options = {}) {
+    const headers = { Accept: 'application/json', ...(options.headers || {}) };
+    if (state.token) headers.Authorization = `Bearer ${state.token}`;
+    if (state.currentAgentId && !headers['X-Agent-Id']) headers['X-Agent-Id'] = state.currentAgentId;
+    if (options.body && typeof options.body === 'object' && !(options.body instanceof FormData)) {
+      headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(options.body);
+    }
+    const res = await fetch(url, { ...options, headers });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) {
+      localStorage.removeItem(STORAGE_TOKEN_KEY);
+      window.location.href = '/';
+      throw new Error('Unauthorized');
+    }
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  async function loadAgents(preferredAgent = '') {
+    const data = await apiFetch('/api/agents');
+    state.agents = data.agents || [];
+    const online = state.agents.filter((a) => a.online);
+    const chosen =
+      online.find((a) => a.id === preferredAgent) ||
+      online.find((a) => a.id === state.currentAgentId) ||
+      online.find((a) => a.id === localStorage.getItem(STORAGE_AGENT_KEY)) ||
+      online.find((a) => a.id === 'local') ||
+      online[0];
+
+    state.currentAgentId = chosen ? chosen.id : '';
+    if (state.currentAgentId) localStorage.setItem(STORAGE_AGENT_KEY, state.currentAgentId);
+
+    const sel = $('pg-agent-select');
+    if (sel) {
+      sel.innerHTML = state.agents.length
+        ? state.agents
+            .map(
+              (a) =>
+                `<option value="${escapeHtml(a.id)}" ${!a.online ? 'disabled' : ''}>${a.online ? '🟢' : '⚪'} ${platformIcon(a.platform, a.isLocal)} ${escapeHtml(a.name)}</option>`
+            )
+            .join('')
+        : '<option value="">Chưa có máy online</option>';
+      if (state.currentAgentId) sel.value = state.currentAgentId;
+    }
+    syncNavLinks();
+  }
+
+  // ============================================================
+  // PAGE 1: /server — System Telemetry, PM2, AGY Quota & Cloud Services
+  // ============================================================
+
+  async function renderServerPage() {
+    const root = $('srv-content');
+    if (!root) return;
+    root.innerHTML = '<div class="pg-card"><div class="muted">Đang tải thông tin máy chủ, AGY Quota &amp; dịch vụ hotrogiaiphapso.info...</div></div>';
+
+    const [sysRes, usageRes, srvRes] = await Promise.allSettled([
+      apiFetch('/api/system/info'),
+      apiFetch('/api/agy/usage'),
+      apiFetch('/api/auth/services'),
+    ]);
+
+    const sys = sysRes.status === 'fulfilled' ? sysRes.value : null;
+    const usage = usageRes.status === 'fulfilled' ? usageRes.value : null;
+    const srv = srvRes.status === 'fulfilled' ? srvRes.value : null;
+
+    if (!sys && !usage && !srv) {
+      root.innerHTML = '<div class="alert-err">Không thể tải dữ liệu từ máy đã chọn. Hãy kiểm tra kết nối Agent.</div>';
+      return;
+    }
+
+    let html = '';
+
+    if (sys) {
+      const onlinePm2 = (sys.pm2 || []).filter((p) => p.status === 'online').length;
+      html += `
+        <div class="pg-grid-4">
+          <div class="stat-card">
+            <span class="stat-label">Máy chủ</span>
+            <span class="stat-value" style="font-size:16px;">${escapeHtml(sys.hostname)}</span>
+            <span class="stat-sub">Uptime ${formatUptime(sys.uptimeSeconds)} • ${sys.cpuCount || '?'} CPU</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">RAM sử dụng</span>
+            <span class="stat-value">${sys.memory?.usedPercent ?? '?'}%</span>
+            <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, sys.memory?.usedPercent || 0)}%"></div></div>
+            <span class="stat-sub">${sys.memory?.usedMB ?? '?'} / ${sys.memory?.totalMB ?? '?'} MB</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Ổ đĩa (/)</span>
+            <span class="stat-value">${escapeHtml(sys.disk?.usePercent || 'N/A')}</span>
+            <div class="bar-track"><div class="bar-fill" style="width:${escapeHtml(sys.disk?.usePercent || '0%')}"></div></div>
+            <span class="stat-sub">Trống ${escapeHtml(sys.disk?.avail || '?')} / ${escapeHtml(sys.disk?.size || '?')}</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">PM2 Services</span>
+            <span class="stat-value">${onlinePm2} / ${(sys.pm2 || []).length}</span>
+            <span class="stat-sub">Load: ${(sys.loadAvg || []).join(' ') || '—'}</span>
+          </div>
+        </div>
+      `;
+    }
+
+    html += '<div class="pg-grid-2">';
+    if (sys) {
+      html += `
+        <section class="pg-card">
+          <h2 class="pg-card-title">Thông số hệ thống</h2>
+          <div>
+            <div class="kv-row"><span>Người dùng / Host</span><span>${escapeHtml(sys.user)}@${escapeHtml(sys.hostname)}</span></div>
+            <div class="kv-row"><span>Hệ điều hành</span><span>${escapeHtml(sys.platform)}</span></div>
+            <div class="kv-row"><span>Thời gian hoạt động</span><span>${formatUptime(sys.uptimeSeconds)}</span></div>
+            <div class="kv-row"><span>Load Average</span><span>${(sys.loadAvg || []).join(', ') || '—'}</span></div>
+            <div class="kv-row"><span>Thư mục mặc định</span><span>${escapeHtml(sys.defaultCwd || '')}</span></div>
+          </div>
+        </section>
+      `;
+    }
+
+    if (srv) {
+      const h = srv.health || {};
+      const sum = srv.summary || {};
+      const projCount = Array.isArray(srv.projects?.items)
+        ? srv.projects.items.length
+        : Array.isArray(srv.projects)
+          ? srv.projects.length
+          : '—';
+      html += `
+        <section class="pg-card">
+          <div class="pg-card-head">
+            <h2 class="pg-card-title">Dịch vụ hotrogiaiphapso.info</h2>
+            <a href="${escapeHtml(srv.authApiBase)}/dashboard/" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">Mở Dashboard ↗</a>
+          </div>
+          <div>
+            <div class="kv-row"><span>API Endpoint</span><span>${escapeHtml(srv.authApiBase)}</span></div>
+            <div class="kv-row"><span>Trạng thái API</span><span style="color:var(--green);">${escapeHtml(h.status || 'ok')}</span></div>
+            <div class="kv-row"><span>Tài khoản</span><span>${escapeHtml(state.user?.username)} (${escapeHtml(state.user?.role)})</span></div>
+            <div class="kv-row"><span>Gói dịch vụ</span><span>${escapeHtml(state.user?.plan || 'business')}</span></div>
+            <div class="kv-row"><span>Documents / Projects</span><span>${sum.documents ?? sum.total_documents ?? '—'} / ${projCount}</span></div>
+          </div>
+        </section>
+      `;
+    }
+    html += '</div>';
+
+    if (usage && usage.items?.length) {
+      html += '<section class="pg-card"><h2 class="pg-card-title">AGY Account Quota</h2>';
+      for (const item of usage.items) {
+        const pct = Math.min(100, Math.max(0, Number(item.remainingPercent || 0)));
+        html += `
+          <div class="quota-item">
+            <div class="quota-top">
+              <span><strong>${escapeHtml(item.group)}</strong> — ${escapeHtml(item.window)}</span>
+              <span><strong>${pct}%</strong> <span class="muted">(${escapeHtml(item.resetAt)})</span></span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+          </div>
+        `;
+      }
+      html += '</section>';
+    } else if (usage?.raw) {
+      html += `<section class="pg-card"><h2 class="pg-card-title">AGY Quota</h2><pre class="code-pre">${escapeHtml(usage.raw)}</pre></section>`;
+    }
+
+    if (sys?.pm2?.length) {
+      html += '<section class="pg-card"><h2 class="pg-card-title">PM2 Processes</h2><div class="item-list">';
+      for (const p of sys.pm2) {
+        const isOnline = p.status === 'online';
+        html += `
+          <div class="item-card">
+            <div class="item-info">
+              <div class="item-title">
+                <span>${escapeHtml(p.name)}</span>
+                <span class="pill ${isOnline ? 'pill-green' : 'pill-amber'}">${escapeHtml(p.status)}</span>
+                <span class="pill pill-muted">#${p.id}</span>
+              </div>
+              <div class="item-sub">RAM: ${p.memoryMB} MB • CPU: ${p.cpu ?? 0}% • Restarts: ${p.restarts}</div>
+            </div>
+          </div>
+        `;
+      }
+      html += '</div></section>';
+    }
+
+    root.innerHTML = html;
+  }
+
+  // ============================================================
+  // PAGE 2: /agents — Connected Agents, Keys, Event Logs & Push/Webhooks
+  // ============================================================
+
+  function setAgentsTab(tab, pushUrl = true) {
+    const valid = ['agents', 'keys', 'logs', 'notify'].includes(tab) ? tab : 'agents';
+    state.activeTab = valid;
+    document.querySelectorAll('.sub-tab[data-tab]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === valid);
+    });
+    if (pushUrl) {
+      const p = new URLSearchParams(window.location.search);
+      p.set('tab', valid);
+      if (state.currentAgentId) p.set('agent', state.currentAgentId);
+      try {
+        window.history.replaceState({}, '', `/agents?${p.toString()}`);
+      } catch {
+        // ignore
+      }
+    }
+    renderAgentsTab();
+  }
+
+  async function renderAgentsTab() {
+    const root = $('agents-content');
+    if (!root) return;
+    root.innerHTML = '<div class="pg-card"><div class="muted">Đang tải...</div></div>';
+
+    if (state.activeTab === 'agents') {
+      await loadAgents(state.currentAgentId);
+      if (!state.agents.length) {
+        root.innerHTML = '<div class="pg-card"><div class="muted">Chưa có máy nào. Hãy sang tab <b>🔑 Agent Keys</b> để ghép nối PC của bạn.</div></div>';
+        return;
+      }
+      const card = document.createElement('section');
+      card.className = 'pg-card';
+      card.innerHTML = `<div class="pg-card-head"><h2 class="pg-card-title">Danh sách máy chủ &amp; PC Agents (${state.agents.length})</h2><button id="btn-ref-agents" type="button" class="btn btn-secondary btn-xs">↻ Làm mới</button></div><div class="item-list"></div>`;
+      card.querySelector('#btn-ref-agents').addEventListener('click', renderAgentsTab);
+      const list = card.querySelector('.item-list');
+
+      for (const a of state.agents) {
+        const ico = platformIcon(a.platform, a.isLocal);
+        const memTxt = a.metrics?.memoryPercent !== undefined ? ` • RAM ${a.metrics.memoryPercent}%` : '';
+        const row = document.createElement('div');
+        row.className = `item-card${a.id === state.currentAgentId ? ' selected' : ''}`;
+        row.innerHTML = `
+          <div class="item-info">
+            <div class="item-title">
+              <span>${ico} ${escapeHtml(a.name)}</span>
+              <span class="pill ${a.online ? 'pill-green' : 'pill-muted'}">${a.online ? 'Online' : 'Offline'}</span>
+              ${a.activeRuns ? `<span class="pill pill-blue">${a.activeRuns} tác vụ đang chạy</span>` : ''}
+            </div>
+            <div class="item-sub">${escapeHtml(a.user || '')}@${escapeHtml(a.hostname || '')} • ${escapeHtml(a.platform || '')}${a.arch ? '/' + escapeHtml(a.arch) : ''}${memTxt}</div>
+            ${a.defaultCwd ? `<div class="item-sub">CWD: ${escapeHtml(a.defaultCwd)}</div>` : ''}
+          </div>
+          <div class="item-actions">
+            <a href="/files?agent=${encodeURIComponent(a.id)}" class="btn btn-secondary btn-xs ${!a.online ? 'hidden' : ''}">📁 Files</a>
+            <a href="/?agent=${encodeURIComponent(a.id)}" class="btn btn-primary btn-xs ${!a.online ? 'hidden' : ''}">💬 Mở Chat</a>
+          </div>
+        `;
+        list.appendChild(row);
+      }
+      root.innerHTML = '';
+      root.appendChild(card);
+      return;
+    }
+
+    if (state.activeTab === 'keys') {
+      try {
+        const data = await apiFetch('/api/agent-keys');
+        const keys = data.keys || [];
+        root.innerHTML = '';
+
+        const createCard = document.createElement('section');
+        createCard.className = 'pg-card';
+        createCard.innerHTML = `
+          <h2 class="pg-card-title">🔑 Tạo Agent Key mới để kết nối PC (Windows / macOS / Linux)</h2>
+          <form id="key-create-form" style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input id="new-key-name" type="text" required placeholder="Tên máy PC (VD: PC nhà Windows, MacBook Pro)..." style="flex:1;min-width:220px;padding:9px 12px;border:1px solid var(--border-strong);border-radius:10px;background:var(--bg);color:var(--text);font-size:13.5px;" />
+            <button type="submit" class="btn btn-primary btn-sm">+ Tạo Agent Key</button>
+          </form>
+        `;
+        createCard.querySelector('#key-create-form').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const name = createCard.querySelector('#new-key-name').value.trim();
+          if (!name) return;
+          try {
+            const created = await apiFetch('/api/agent-keys', { method: 'POST', body: { name } });
+            state.lastCreatedKey = created;
+            showToast(`Đã tạo Agent Key cho "${name}"`, 'success');
+            await renderAgentsTab();
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+        root.appendChild(createCard);
+
+        if (state.lastCreatedKey?.plainKey) {
+          const k = state.lastCreatedKey;
+          const secretBox = document.createElement('div');
+          secretBox.className = 'secret-box';
+          secretBox.innerHTML = `
+            <div style="font-weight:700;color:var(--green-text);">🔑 Agent Key vừa tạo (chỉ hiển thị 1 lần duy nhất — hãy copy ngay):</div>
+            <div class="secret-code">
+              <span style="flex:1;">${escapeHtml(k.plainKey)}</span>
+              <button type="button" class="btn btn-primary btn-xs btn-copy-key">Copy Key</button>
+            </div>
+            <div class="muted" style="font-size:12px;">Dán key vào Dashboard cục bộ <code>http://127.0.0.1:43120</code> hoặc chạy CLI:</div>
+            <pre class="code-pre">python3 tray_app.py --server ${escapeHtml(k.wsUrl)} --key ${escapeHtml(k.plainKey)} --name "${escapeHtml(k.key.name)}"</pre>
+          `;
+          secretBox.querySelector('.btn-copy-key').addEventListener('click', () => {
+            navigator.clipboard?.writeText(k.plainKey);
+            showToast('Đã copy Agent Key!', 'success');
+          });
+          root.appendChild(secretBox);
+        }
+
+        const listCard = document.createElement('section');
+        listCard.className = 'pg-card';
+        listCard.innerHTML = `<h2 class="pg-card-title">Danh sách Agent Keys (${keys.length})</h2><div class="item-list"></div>`;
+        const list = listCard.querySelector('.item-list');
+        if (!keys.length) {
+          list.innerHTML = '<div class="muted">Chưa có Agent Key nào.</div>';
+        } else {
+          for (const k of keys) {
+            const online = Boolean(k.connectedAgent?.online);
+            const row = document.createElement('div');
+            row.className = 'item-card';
+            row.innerHTML = `
+              <div class="item-info">
+                <div class="item-title">
+                  <span>🔑 ${escapeHtml(k.name)}</span>
+                  <span class="pill ${online ? 'pill-green' : 'pill-muted'}">${online ? 'Đang kết nối' : 'Chưa kết nối'}</span>
+                </div>
+                <div class="item-sub">Prefix: ${escapeHtml(k.prefix)}... • Chủ sở hữu: ${escapeHtml(k.ownerUsername)} • Dùng gần nhất: ${k.lastUsedAt ? timeAgo(k.lastUsedAt) : 'chưa dùng'}</div>
+                ${k.lastAgentInfo ? `<div class="item-sub">Máy: ${escapeHtml(k.lastAgentInfo.hostname || '')} (${escapeHtml(k.lastAgentInfo.platform || '')})</div>` : ''}
+              </div>
+              <button type="button" class="btn btn-danger btn-xs btn-revoke">Thu hồi</button>
+            `;
+            row.querySelector('.btn-revoke').addEventListener('click', async () => {
+              if (!confirm(`Thu hồi key "${k.name}" và ngắt kết nối PC đang dùng key này?`)) return;
+              try {
+                await apiFetch(`/api/agent-keys/${encodeURIComponent(k.id)}`, { method: 'DELETE' });
+                if (state.lastCreatedKey?.key?.id === k.id) state.lastCreatedKey = null;
+                showToast('Đã thu hồi Agent Key', 'success');
+                await renderAgentsTab();
+              } catch (err) {
+                showToast(err.message, 'error');
+              }
+            });
+            list.appendChild(row);
+          }
+        }
+        root.appendChild(listCard);
+      } catch (err) {
+        root.innerHTML = `<div class="alert-err">${escapeHtml(err.message)}</div>`;
+      }
+      return;
+    }
+
+    if (state.activeTab === 'logs') {
+      try {
+        const agentParam = state.currentAgentId && state.currentAgentId !== 'local' ? `&agentId=${encodeURIComponent(state.currentAgentId)}` : '';
+        const data = await apiFetch(`/api/agents/events?limit=150${agentParam}`);
+        const merged = [
+          ...(data.events || []).map((e) => ({ ...e, src: 'hub' })),
+          ...(data.agentEvents || []).map((e) => ({ ...e, src: 'pc' })),
+        ].sort((a, b) => new Date(b.ts).getTime() - new Date(a.ts).getTime());
+
+        const filtered = state.logFilter === 'all' ? merged : merged.filter((e) => (e.level || 'info') === state.logFilter);
+
+        const card = document.createElement('section');
+        card.className = 'pg-card';
+        card.innerHTML = `
+          <div class="pg-card-head">
+            <h2 class="pg-card-title">Nhật ký sự kiện (${filtered.length}/${merged.length})</h2>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <button type="button" class="btn ${state.logFilter === 'all' ? 'btn-primary' : 'btn-ghost'} btn-xs" data-lf="all">Tất cả</button>
+              <button type="button" class="btn ${state.logFilter === 'info' ? 'btn-primary' : 'btn-ghost'} btn-xs" data-lf="info">Info</button>
+              <button type="button" class="btn ${state.logFilter === 'warn' ? 'btn-primary' : 'btn-ghost'} btn-xs" data-lf="warn">Warn</button>
+              <button type="button" class="btn ${state.logFilter === 'error' ? 'btn-primary' : 'btn-ghost'} btn-xs" data-lf="error">Error</button>
+              <button type="button" id="btn-ref-logs" class="btn btn-secondary btn-xs">↻ Tải lại</button>
+            </div>
+          </div>
+          <div class="item-list" id="logs-list"></div>
+        `;
+        card.querySelectorAll('[data-lf]').forEach((b) => {
+          b.addEventListener('click', () => {
+            state.logFilter = b.dataset.lf;
+            renderAgentsTab();
+          });
+        });
+        card.querySelector('#btn-ref-logs').addEventListener('click', renderAgentsTab);
+
+        const list = card.querySelector('#logs-list');
+        if (!filtered.length) {
+          list.innerHTML = '<div class="muted">Không có sự kiện nào phù hợp bộ lọc.</div>';
+        } else {
+          for (const ev of filtered.slice(0, 150)) {
+            const lvl = ['info', 'warn', 'error'].includes(ev.level) ? ev.level : 'info';
+            const tStr = ev.ts ? new Date(ev.ts).toLocaleString('vi-VN') : '';
+            const row = document.createElement('div');
+            row.className = 'log-row';
+            row.innerHTML = `
+              <span class="log-lvl log-lvl-${lvl}">${lvl}</span>
+              <div style="flex:1;min-width:0;">
+                <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <strong>${escapeHtml(ev.action || 'event')} ${ev.agentName ? `<span class="muted">• ${escapeHtml(ev.agentName)}</span>` : ''}</strong>
+                  <span class="muted" style="font-family:var(--font-mono);font-size:11px;">${escapeHtml(tStr)}</span>
+                </div>
+                <div style="color:var(--text-secondary);margin-top:2px;word-break:break-word;">${escapeHtml(ev.message || '')}</div>
+              </div>
+            `;
+            list.appendChild(row);
+          }
+        }
+        root.innerHTML = '';
+        root.appendChild(card);
+      } catch (err) {
+        root.innerHTML = `<div class="alert-err">${escapeHtml(err.message)}</div>`;
+      }
+      return;
+    }
+
+    if (state.activeTab === 'notify') {
+      try {
+        const [cfgRes, whRes] = await Promise.all([
+          apiFetch('/api/notifications/config'),
+          apiFetch('/api/notifications/webhooks').catch(() => ({ webhooks: [], deliveries: [] })),
+        ]);
+        const cfg = cfgRes.config || {};
+        const webhooks = whRes.webhooks || [];
+        const deliveries = whRes.deliveries || [];
+
+        root.innerHTML = `
+          <div class="pg-grid-2" style="align-items:start;">
+            <form id="notify-form" class="pg-form">
+              <section class="pg-card">
+                <h2 class="pg-card-title">🚀 Push Event lên hotrogiaiphapso.info</h2>
+                <p class="muted" style="margin:0;font-size:12.5px;">
+                  Đẩy sự kiện trực tiếp vào <code>${escapeHtml(cfg.authApiBase || 'https://hotrogiaiphapso.info')}</code> → lưu vào <b>Live Event Monitor</b> và tự động gọi toàn bộ <b>Webhooks</b> (Discord, Slack, n8n, ntfy, Zalo Bot...) không lo bị chặn tại VN.
+                </p>
+                <label class="check-row">
+                  <input id="nf-hotro-enabled" type="checkbox" ${cfg.hotroPushEnabled ? 'checked' : ''} />
+                  <strong>Bật đẩy Push Event lên hotrogiaiphapso.info</strong>
+                </label>
+                <label class="field">
+                  <span>Schema sự kiện</span>
+                  <input id="nf-schema" type="text" value="${escapeHtml(cfg.hotroSchema || 'myai_alerts')}" placeholder="myai_alerts" />
+                </label>
+                <label class="field">
+                  <span>Public API Key ${cfg.hasHotroApiKey ? `(đã lưu: ${escapeHtml(cfg.hotroApiKeyMasked)})` : '(trống = dùng JWT Admin)'}</span>
+                  <div style="display:flex;gap:6px;">
+                    <input id="nf-apikey" type="password" style="flex:1;min-width:0;" placeholder="${cfg.hasHotroApiKey ? 'Để trống nếu giữ key cũ' : 'ak_... hoặc bấm Tự tạo'}" autocomplete="off" />
+                    <button type="button" id="btn-auto-key" class="btn btn-secondary btn-xs">✨ Tự tạo</button>
+                  </div>
+                </label>
+              </section>
+
+              <section class="pg-card">
+                <h2 class="pg-card-title">🔗 Webhook trực tiếp (Tùy chọn)</h2>
+                <label class="check-row">
+                  <input id="nf-direct-enabled" type="checkbox" ${cfg.directWebhookEnabled ? 'checked' : ''} />
+                  <strong>Gửi thêm trực tiếp tới URL Webhook riêng</strong>
+                </label>
+                <label class="field">
+                  <span>Direct Webhook URL (Discord / Slack / ntfy / n8n)</span>
+                  <input id="nf-direct-url" type="url" value="${escapeHtml(cfg.directWebhookUrl || '')}" placeholder="https://discord.com/api/webhooks/... hoặc https://ntfy.sh/..." />
+                </label>
+              </section>
+
+              <section class="pg-card">
+                <h2 class="pg-card-title">⚙️ Sự kiện kích hoạt</h2>
+                <label class="field">
+                  <span>Portal Base URL (gắn link mở lại phiên chat)</span>
+                  <input id="nf-url" type="text" value="${escapeHtml(cfg.portalBaseUrl || 'https://myai.hotrogiaiphapso.info')}" />
+                </label>
+                <label class="check-row"><input id="nf-done" type="checkbox" ${cfg.notifyOnComplete ? 'checked' : ''} /> Báo khi tác vụ AGY chạy ẩn hoàn tất</label>
+                <label class="check-row"><input id="nf-err" type="checkbox" ${cfg.notifyOnError ? 'checked' : ''} /> Báo khi tác vụ AGY gặp lỗi</label>
+                <label class="check-row"><input id="nf-agent" type="checkbox" ${cfg.notifyOnAgentStatus ? 'checked' : ''} /> Báo khi PC Agent mất kết nối (&gt;15s) / kết nối lại</label>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+                  <button type="submit" class="btn btn-primary btn-sm">💾 Lưu cấu hình</button>
+                  <button type="button" id="btn-test-notify" class="btn btn-secondary btn-sm">📨 Gửi sự kiện thử</button>
+                </div>
+              </section>
+            </form>
+
+            <div style="display:flex;flex-direction:column;gap:14px;">
+              <section class="pg-card">
+                <div class="pg-card-head">
+                  <h2 class="pg-card-title">🌐 Webhooks trên hotrogiaiphapso.info (${webhooks.length})</h2>
+                  <a href="${escapeHtml(cfg.authApiBase || 'https://hotrogiaiphapso.info')}/dashboard/" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">Dashboard ↗</a>
+                </div>
+                <form id="add-wh-form" class="pg-form" style="gap:8px;">
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <input id="wh-name" type="text" required placeholder="Tên Webhook (VD: Discord MyAI)" style="flex:1;min-width:140px;padding:8px 10px;border:1px solid var(--border-strong);border-radius:9px;background:var(--bg);color:var(--text);font-size:13px;" />
+                    <input id="wh-url" type="url" required placeholder="https://..." style="flex:1.6;min-width:180px;padding:8px 10px;border:1px solid var(--border-strong);border-radius:9px;background:var(--bg);color:var(--text);font-size:13px;" />
+                    <button type="submit" class="btn btn-primary btn-xs">+ Thêm</button>
+                  </div>
+                </form>
+                <div id="wh-list" class="item-list"></div>
+              </section>
+
+              <section class="pg-card">
+                <h2 class="pg-card-title">📜 Nhật ký gửi Webhook gần nhất (${deliveries.length})</h2>
+                <div id="deliv-list" class="item-list">
+                  ${
+                    deliveries.length
+                      ? deliveries
+                          .slice(0, 12)
+                          .map((d) => {
+                            const ok = Boolean(d.success);
+                            const tStr = d.created_at ? new Date(d.created_at).toLocaleString('vi-VN') : '';
+                            return `
+                              <div class="log-row">
+                                <span class="log-lvl ${ok ? 'log-lvl-info' : 'log-lvl-error'}">${ok ? (d.status_code || 'OK') : (d.status_code || 'ERR')}</span>
+                                <div style="flex:1;min-width:0;">
+                                  <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                                    <strong>${escapeHtml(d.name || 'Webhook')} <span class="muted">• ${escapeHtml(d.schema || d.event || '')}</span></strong>
+                                    <span class="muted" style="font-size:11px;font-family:var(--font-mono);">${escapeHtml(tStr)}</span>
+                                  </div>
+                                  <div class="muted" style="font-size:11.5px;${d.error ? 'color:var(--red-text);' : ''}">${escapeHtml(d.error || `${d.duration_ms || 0}ms`)}</div>
+                                </div>
+                              </div>
+                            `;
+                          })
+                          .join('')
+                      : '<div class="muted">Chưa có lượt gửi Webhook nào.</div>'
+                  }
+                </div>
+              </section>
+            </div>
+          </div>
+        `;
+
+        const form = root.querySelector('#notify-form');
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          try {
+            const payload = {
+              hotroPushEnabled: form.querySelector('#nf-hotro-enabled').checked,
+              hotroSchema: form.querySelector('#nf-schema').value.trim() || 'myai_alerts',
+              directWebhookEnabled: form.querySelector('#nf-direct-enabled').checked,
+              directWebhookUrl: form.querySelector('#nf-direct-url').value.trim(),
+              portalBaseUrl: form.querySelector('#nf-url').value.trim(),
+              notifyOnComplete: form.querySelector('#nf-done').checked,
+              notifyOnError: form.querySelector('#nf-err').checked,
+              notifyOnAgentStatus: form.querySelector('#nf-agent').checked,
+            };
+            const k = form.querySelector('#nf-apikey').value.trim();
+            if (k) payload.hotroApiKey = k;
+            await apiFetch('/api/notifications/config', { method: 'PUT', body: payload });
+            showToast('Đã lưu cấu hình thông báo!', 'success');
+            await renderAgentsTab();
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+
+        form.querySelector('#btn-auto-key').addEventListener('click', async (e) => {
+          const btn = e.currentTarget;
+          btn.disabled = true;
+          btn.textContent = 'Đang tạo...';
+          try {
+            const schema = form.querySelector('#nf-schema').value.trim() || 'myai_alerts';
+            await apiFetch('/api/notifications/auto-key', { method: 'POST', body: { schema } });
+            showToast(`Đã tự tạo & lưu Public API Key cho schema ${schema}!`, 'success');
+            await renderAgentsTab();
+          } catch (err) {
+            showToast('Lỗi tạo key: ' + err.message, 'error');
+            btn.disabled = false;
+            btn.textContent = '✨ Tự tạo';
+          }
+        });
+
+        form.querySelector('#btn-test-notify').addEventListener('click', async () => {
+          try {
+            const res = await apiFetch('/api/notifications/test', {
+              method: 'POST',
+              body: {
+                hotroPushEnabled: form.querySelector('#nf-hotro-enabled').checked,
+                hotroSchema: form.querySelector('#nf-schema').value.trim() || 'myai_alerts',
+                hotroApiKey: form.querySelector('#nf-apikey').value.trim() || undefined,
+                directWebhookEnabled: form.querySelector('#nf-direct-enabled').checked,
+                directWebhookUrl: form.querySelector('#nf-direct-url').value.trim() || undefined,
+              },
+            });
+            const parts = [];
+            if (res.results?.hotro) parts.push(res.results.hotro.sent ? `hotrogiaiphapso.info: OK` : `hotro lỗi: ${res.results.hotro.error}`);
+            if (res.results?.direct) parts.push(res.results.direct.sent ? 'Direct Webhook: OK' : `Direct lỗi: ${res.results.direct.error}`);
+            showToast('Đã gửi thử: ' + parts.join(' | '), 'success');
+            setTimeout(() => renderAgentsTab(), 600);
+          } catch (err) {
+            showToast('Lỗi gửi thử: ' + err.message, 'error');
+          }
+        });
+
+        root.querySelector('#add-wh-form').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const name = root.querySelector('#wh-name').value.trim();
+          const url = root.querySelector('#wh-url').value.trim();
+          const schema = form.querySelector('#nf-schema').value.trim() || 'myai_alerts';
+          try {
+            await apiFetch('/api/notifications/webhooks', { method: 'POST', body: { name, url, schemas: [schema] } });
+            showToast(`Đã thêm Webhook "${name}"!`, 'success');
+            await renderAgentsTab();
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+
+        const whList = root.querySelector('#wh-list');
+        if (!webhooks.length) {
+          whList.innerHTML = '<div class="muted">Chưa có Webhook nào. Hãy thêm URL Discord / Slack / ntfy / n8n ở trên.</div>';
+        } else {
+          for (const wh of webhooks) {
+            const schemaLabel = Array.isArray(wh.schemas) && wh.schemas.length ? wh.schemas.join(', ') : 'tất cả schema';
+            const statusText = wh.last_status != null ? `HTTP ${wh.last_status} (${wh.last_success ? 'OK' : 'Lỗi'})` : 'Chưa chạy';
+            const row = document.createElement('div');
+            row.className = 'item-card';
+            row.innerHTML = `
+              <div class="item-info">
+                <div class="item-title">
+                  <span>${wh.type === 'telegram' ? '✈️' : '🔗'} ${escapeHtml(wh.name)}</span>
+                  <span class="pill ${wh.enabled ? 'pill-green' : 'pill-muted'}">${wh.enabled ? 'Bật' : 'Tắt'}</span>
+                </div>
+                <div class="item-sub">${escapeHtml(wh.url || wh.telegram_chat_id || '')}</div>
+                <div class="item-sub">Schema: ${escapeHtml(schemaLabel)} • ${escapeHtml(statusText)}</div>
+              </div>
+              <div class="item-actions">
+                <button type="button" class="btn btn-secondary btn-xs btn-wh-test">Test</button>
+                <button type="button" class="btn btn-ghost btn-xs btn-wh-toggle">${wh.enabled ? 'Tắt' : 'Bật'}</button>
+                <button type="button" class="btn btn-danger btn-xs btn-wh-del">Xóa</button>
+              </div>
+            `;
+            row.querySelector('.btn-wh-test').addEventListener('click', async () => {
+              try {
+                await apiFetch(`/api/notifications/webhooks/${encodeURIComponent(wh.id)}/test`, { method: 'POST' });
+                showToast(`Test Webhook "${wh.name}" thành công!`, 'success');
+                await renderAgentsTab();
+              } catch (err) {
+                showToast(`Test thất bại: ${err.message}`, 'error');
+              }
+            });
+            row.querySelector('.btn-wh-toggle').addEventListener('click', async () => {
+              try {
+                await apiFetch(`/api/notifications/webhooks/${encodeURIComponent(wh.id)}`, { method: 'PATCH', body: { enabled: !wh.enabled } });
+                await renderAgentsTab();
+              } catch (err) {
+                showToast(err.message, 'error');
+              }
+            });
+            row.querySelector('.btn-wh-del').addEventListener('click', async () => {
+              if (!confirm(`Xóa Webhook "${wh.name}"?`)) return;
+              try {
+                await apiFetch(`/api/notifications/webhooks/${encodeURIComponent(wh.id)}`, { method: 'DELETE' });
+                showToast('Đã xóa Webhook', 'info');
+                await renderAgentsTab();
+              } catch (err) {
+                showToast(err.message, 'error');
+              }
+            });
+            whList.appendChild(row);
+          }
+        }
+      } catch (err) {
+        root.innerHTML = `<div class="alert-err">${escapeHtml(err.message)}</div>`;
+      }
+    }
+  }
+
+  // ============================================================
+  // PAGE 3: /prompts — Quick Prompts Studio (Add, Edit, Delete, Run)
+  // ============================================================
+
+  async function loadAndRenderPrompts() {
+    const listEl = $('prompts-list');
+    if (!listEl) return;
+    try {
+      const data = await apiFetch('/api/preferences');
+      state.quickPrompts = data.quickPrompts || [];
+      renderPromptsList();
+    } catch (err) {
+      listEl.innerHTML = `<div class="alert-err">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  function resetPromptForm() {
+    $('pf-edit-idx').value = '-1';
+    $('pf-label').value = '';
+    $('pf-prompt').value = '';
+    $('prompt-form-heading').textContent = '+ Thêm tác vụ nhanh mới';
+    $('pf-cancel').classList.add('hidden');
+  }
+
+  function renderPromptsList() {
+    const listEl = $('prompts-list');
+    const titleEl = $('prompts-count-title');
+    if (titleEl) titleEl.textContent = `Danh sách hiện có (${state.quickPrompts.length})`;
+    listEl.innerHTML = '';
+
+    if (!state.quickPrompts.length) {
+      listEl.innerHTML = '<div class="muted">Chưa có tác vụ nhanh nào. Hãy thêm một mẫu lệnh ở khung bên cạnh!</div>';
+      return;
+    }
+
+    state.quickPrompts.forEach((qp, idx) => {
+      const row = document.createElement('div');
+      row.className = 'item-card';
+      row.innerHTML = `
+        <div class="item-info">
+          <div class="item-title">⚡ ${escapeHtml(qp.label)}</div>
+          <div class="item-sub" style="font-family:inherit;white-space:pre-wrap;">${escapeHtml(qp.prompt)}</div>
+        </div>
+        <div class="item-actions">
+          <button type="button" class="btn btn-primary btn-xs btn-run-qp">▶ Chạy</button>
+          <button type="button" class="btn btn-secondary btn-xs btn-edit-qp">✎ Sửa</button>
+          <button type="button" class="btn btn-danger btn-xs btn-del-qp">Xóa</button>
+        </div>
+      `;
+      row.querySelector('.btn-run-qp').addEventListener('click', () => {
+        const p = new URLSearchParams();
+        if (state.currentAgentId) p.set('agent', state.currentAgentId);
+        p.set('prompt', qp.prompt);
+        window.location.href = `/?${p.toString()}`;
+      });
+      row.querySelector('.btn-edit-qp').addEventListener('click', () => {
+        $('pf-edit-idx').value = String(idx);
+        $('pf-label').value = qp.label;
+        $('pf-prompt').value = qp.prompt;
+        $('prompt-form-heading').textContent = `✎ Đang sửa: ${qp.label}`;
+        $('pf-cancel').classList.remove('hidden');
+        $('pf-label').focus();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+      row.querySelector('.btn-del-qp').addEventListener('click', async () => {
+        if (!confirm(`Xóa tác vụ nhanh "${qp.label}"?`)) return;
+        const next = state.quickPrompts.filter((_, i) => i !== idx);
+        try {
+          const res = await apiFetch('/api/preferences', { method: 'PUT', body: { quickPrompts: next } });
+          state.quickPrompts = res.quickPrompts || next;
+          resetPromptForm();
+          renderPromptsList();
+          showToast('Đã xóa tác vụ nhanh', 'info');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+      listEl.appendChild(row);
+    });
+  }
+
+  // ============================================================
+  // Common Event Listeners & Boot
+  // ============================================================
+
+  $('btn-pg-theme')?.addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme') || 'light';
+    applyTheme(cur === 'light' ? 'dark' : 'light');
+  });
+
+  $('pg-agent-select')?.addEventListener('change', () => {
+    state.currentAgentId = $('pg-agent-select').value;
+    localStorage.setItem(STORAGE_AGENT_KEY, state.currentAgentId);
+    syncNavLinks();
+    if (pageType === 'server') renderServerPage();
+    else if (pageType === 'agents') renderAgentsTab();
+  });
+
+  if (pageType === 'server') {
+    $('btn-srv-refresh')?.addEventListener('click', renderServerPage);
+    $('btn-srv-sync')?.addEventListener('click', async () => {
+      try {
+        const res = await apiFetch('/api/sync/pull', { method: 'POST' });
+        showToast(`Đã đồng bộ ${res.synced || 0} bản ghi từ hotrogiaiphapso.info`, 'success');
+        await renderServerPage();
+      } catch (err) {
+        showToast('Lỗi đồng bộ: ' + err.message, 'error');
+      }
+    });
+  }
+
+  if (pageType === 'agents') {
+    document.querySelectorAll('.sub-tab[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => setAgentsTab(btn.dataset.tab, true));
+    });
+  }
+
+  if (pageType === 'prompts') {
+    $('pf-cancel')?.addEventListener('click', resetPromptForm);
+    $('prompt-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const idx = Number($('pf-edit-idx').value);
+      const label = $('pf-label').value.trim();
+      const prompt = $('pf-prompt').value.trim();
+      if (!label || !prompt) return;
+
+      const next = state.quickPrompts.slice();
+      if (idx >= 0 && idx < next.length) {
+        next[idx] = { ...next[idx], label, prompt };
+      } else {
+        next.push({ id: `qp-${Date.now()}`, label, prompt });
+      }
+      try {
+        const res = await apiFetch('/api/preferences', { method: 'PUT', body: { quickPrompts: next } });
+        state.quickPrompts = res.quickPrompts || next;
+        resetPromptForm();
+        renderPromptsList();
+        showToast(idx >= 0 ? 'Đã cập nhật & đồng bộ tác vụ nhanh!' : 'Đã thêm & đồng bộ tác vụ nhanh!', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  }
+
+  async function boot() {
+    applyTheme(localStorage.getItem(STORAGE_THEME_KEY) || 'light');
+    if (!state.token) {
+      window.location.href = '/';
+      return;
+    }
+    const qp = new URLSearchParams(window.location.search);
+    const paramAgent = qp.get('agent') || '';
+    const paramTab = qp.get('tab') || (window.location.pathname.startsWith('/notifications') ? 'notify' : 'agents');
+
+    try {
+      const me = await apiFetch('/api/auth/me');
+      state.user = me.user;
+      state.isAdmin = Boolean(me.isAdmin);
+      await loadAgents(paramAgent);
+
+      if (pageType === 'server') {
+        await renderServerPage();
+      } else if (pageType === 'agents') {
+        setAgentsTab(paramTab, false);
+      } else if (pageType === 'prompts') {
+        await loadAndRenderPrompts();
+      }
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }
+
+  boot();
+})();

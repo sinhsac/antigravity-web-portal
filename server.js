@@ -1207,6 +1207,21 @@ app.get(['/files', '/files/*'], (_req, res) => {
   res.sendFile(path.join(publicDir, 'files.html'));
 });
 
+app.get(['/server', '/server/*'], (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.sendFile(path.join(publicDir, 'server.html'));
+});
+
+app.get(['/agents', '/agents/*', '/notifications', '/notifications/*'], (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.sendFile(path.join(publicDir, 'agents.html'));
+});
+
+app.get(['/prompts', '/prompts/*'], (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.sendFile(path.join(publicDir, 'prompts.html'));
+});
+
 app.get('*', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.sendFile(path.join(publicDir, 'index.html'));
