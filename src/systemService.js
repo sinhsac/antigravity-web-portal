@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const config = require('./config');
 
 function execCmd(bin, args, { cwd = config.defaultCwd, timeoutMs = 15000 } = {}) {
@@ -139,6 +139,26 @@ async function runShellCommand(command, cwd = config.defaultCwd) {
   const resolvedCwd = path.resolve(String(cwd || config.defaultCwd));
   if (!fs.existsSync(resolvedCwd) || !fs.statSync(resolvedCwd).isDirectory()) {
     throw new Error(`Thư mục không tồn tại: ${resolvedCwd}`);
+  }
+
+  // If restarting this very PM2 service (myai-agy), run detached after 350ms so HTTP response returns cleanly first
+  if (/\bpm2\s+(restart|reload)\b/.test(cmd) && /\b(myai-agy|all|3)\b/.test(cmd)) {
+    const child = spawn('/bin/bash', ['-lc', `sleep 0.35 && ${cmd}`], {
+      cwd: resolvedCwd,
+      detached: true,
+      stdio: 'ignore',
+      env: { ...process.env, HOME: os.homedir(), TERM: 'dumb', NO_COLOR: '1' },
+    });
+    child.unref();
+    return {
+      command: cmd,
+      cwd: resolvedCwd,
+      exitCode: 0,
+      killed: false,
+      stdout: 'Đã lên lịch khởi động lại myai-agy (sau 0.35s). Dịch vụ sẽ online lại ngay lập tức.',
+      stderr: '',
+      durationMs: 5,
+    };
   }
 
   const res = await execCmd('/bin/bash', ['-lc', cmd], {
