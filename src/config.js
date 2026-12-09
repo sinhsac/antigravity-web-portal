@@ -11,9 +11,12 @@ const config = {
   host: process.env.HOST || '127.0.0.1',
   nodeEnv: process.env.NODE_ENV || 'production',
 
-  // hotrogiaiphapso.info Auth & Dynamic MongoDB API (STRICT ADMIN-ONLY)
+  // hotrogiaiphapso.info Auth & Dynamic MongoDB API
+  // Local server ('local' agent) is ALWAYS strictly admin-only.
+  // Set ALLOW_REMOTE_USERS=true to let non-admin hotrogiaiphapso.info users log in and control ONLY their own paired PC agents.
   authApiBase: String(process.env.AUTH_API_BASE || 'https://hotrogiaiphapso.info').replace(/\/+$/, ''),
   adminOnly: true,
+  allowRemoteUsers: String(process.env.ALLOW_REMOTE_USERS || 'false').toLowerCase() === 'true',
   enableCloudSync: String(process.env.ENABLE_CLOUD_SYNC || 'true').toLowerCase() !== 'false',
 
   // AGY CLI settings
@@ -30,6 +33,7 @@ const config = {
   // Local storage
   dataDir: path.join(rootDir, 'data'),
   metaFile: path.join(rootDir, 'data', 'meta.json'),
+  agentKeysFile: path.join(rootDir, 'data', 'agent_keys.json'),
 };
 
 module.exports = config;

@@ -297,6 +297,147 @@ button, select, input, textarea {
 .brand-title { font-weight: 700; font-size: 14.5px; line-height: 1.2; }
 .brand-sub { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+.sidebar-agent-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+.agent-select {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-elevated);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 6px 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+  font-family: inherit;
+  outline: none;
+}
+.agent-select:focus { border-color: var(--primary); }
+.ctrl-agent { max-width: 175px; font-weight: 600; }
+
+.modal-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 14px 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+}
+.modal-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 8px 12px;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+}
+.modal-tab.active {
+  color: var(--primary);
+  border-bottom-color: var(--primary);
+}
+
+.agent-card-list { display: flex; flex-direction: column; gap: 10px; }
+.agent-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  flex-wrap: wrap;
+}
+.agent-card.agent-selected { border-color: var(--primary); background: var(--primary-soft); }
+.agent-card-info { flex: 1; min-width: 190px; }
+.agent-card-title { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.agent-card-sub { font-size: 12px; color: var(--text-muted); font-family: var(--font-mono); margin-top: 3px; }
+.status-pill {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 99px;
+  text-transform: uppercase;
+}
+.status-online { background: var(--green-soft); color: var(--green-text); }
+.status-offline { background: var(--bg-panel); color: var(--text-muted); }
+
+.key-create-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+.key-create-row input {
+  flex: 1;
+  min-width: 180px;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 8px 11px;
+  color: var(--text);
+  font-size: 13.5px;
+  outline: none;
+}
+.key-secret-box {
+  background: var(--green-soft);
+  border: 1px solid var(--green-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+}
+.key-secret-code {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 8px 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.event-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 440px;
+  overflow-y: auto;
+}
+.event-log-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+  font-size: 12.5px;
+}
+.event-lvl {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 5px;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+.event-lvl-info { background: var(--primary-soft); color: var(--primary); }
+.event-lvl-warn { background: rgba(217, 119, 6, 0.14); color: var(--amber); }
+.event-lvl-error { background: var(--red-soft); color: var(--red-text); }
+
 .sidebar-search {
   display: flex;
   gap: 6px;
@@ -1642,7 +1783,7 @@ body.keyboard-open .composer-wrap {
   }
   .sheet-quick-actions {
     display: grid !important;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
     padding-top: 8px;
     border-top: 1px solid var(--border);

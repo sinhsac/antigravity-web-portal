@@ -5,10 +5,17 @@
   const STORAGE_PREFS_KEY = 'myai_ui_prefs';
   const STORAGE_LAST_CONV_KEY = 'myai_last_conv_id';
   const STORAGE_THEME_KEY = 'myai_theme';
+  const STORAGE_AGENT_KEY = 'myai_selected_agent';
 
   const state = {
     token: localStorage.getItem(STORAGE_TOKEN_KEY) || '',
     user: null,
+    isAdmin: false,
+    agents: [],
+    currentAgentId: localStorage.getItem(STORAGE_AGENT_KEY) || '',
+    agentsModalTab: 'agents',
+    lastCreatedKey: null,
+    pollTick: 0,
     conversations: [],
     activeRuns: [],
     currentConvId: null,
@@ -48,6 +55,8 @@
     mobileBgBadge: $('mobile-bg-badge'),
     hostBadge: $('host-badge'),
     btnNewChat: $('btn-new-chat'),
+    selectAgentSidebar: $('select-agent-sidebar'),
+    btnOpenAgents: $('btn-open-agents'),
     searchInput: $('search-input'),
     btnRefreshList: $('btn-refresh-list'),
     activeRunsBanner: $('active-runs-banner'),
@@ -71,10 +80,12 @@
     btnMobileNewChat: $('btn-mobile-new-chat'),
     topbarControls: $('topbar-controls'),
     btnCloseControls: $('btn-close-controls'),
+    btnSheetAgents: $('btn-sheet-agents'),
     btnSheetSystem: $('btn-sheet-system'),
     btnSheetFiles: $('btn-sheet-files'),
     btnSheetTheme: $('btn-sheet-theme'),
     btnScrollBottom: $('btn-scroll-bottom'),
+    selectAgent: $('select-agent'),
     selectCwd: $('select-cwd'),
     selectModel: $('select-model'),
     selectMode: $('select-mode'),
@@ -121,6 +132,8 @@
     modalArtifact: $('modal-artifact'),
     artifactModalTitle: $('artifact-modal-title'),
     artifactModalBody: $('artifact-modal-body'),
+    modalAgents: $('modal-agents'),
+    modalAgentsBody: $('modal-agents-body'),
     toastContainer: $('toast-container'),
   };
 
@@ -270,6 +283,9 @@
     if (state.token) {
       headers.Authorization = `Bearer ${state.token}`;
     }
+    if (state.currentAgentId && !headers['X-Agent-Id']) {
+      headers['X-Agent-Id'] = state.currentAgentId;
+    }
     if (options.body && typeof options.body === 'object' && !(options.body instanceof FormData)) {
       headers['Content-Type'] = 'application/json';
       options.body = JSON.stringify(options.body);
@@ -334,10 +350,83 @@
     try {
       const me = await apiFetch('/api/auth/me');
       state.user = me.user;
+      state.isAdmin = Boolean(me.isAdmin);
       enterWorkspace(me.defaults);
     } catch (err) {
       showLogin(err.message);
     }
+  }
+
+  function platformIcon(p, isLocal = false) {
+    if (isLocal) return '🖥';
+    const s = String(p || '').toLowerCase();
+    if (s.includes('win')) return '🪟';
+    if (s.includes('darwin') || s.includes('mac')) return '🍎';
+    if (s.includes('linux')) return '🐧';
+    return '💻';
+  }
+
+  function renderAgentSelectors() {
+    const opts = state.agents.length
+      ? state.agents
+          .map((a) => {
+            const ico = platformIcon(a.platform, a.isLocal);
+            const dot = a.online ? '🟢' : '⚪';
+            const suffix = a.online ? (a.activeRuns ? ` (${a.activeRuns} chạy)` : '') : ' (offline)';
+            return `<option value="${escapeHtml(a.id)}" ${!a.online ? 'disabled' : ''}>${dot} ${ico} ${escapeHtml(a.name)}${suffix}</option>`;
+          })
+          .join('')
+      : '<option value="">Chưa có PC Agent online</option>';
+
+    if (els.selectAgentSidebar) {
+      els.selectAgentSidebar.innerHTML = opts;
+      if (state.currentAgentId) els.selectAgentSidebar.value = state.currentAgentId;
+    }
+    if (els.selectAgent) {
+      els.selectAgent.innerHTML = opts;
+      if (state.currentAgentId) els.selectAgent.value = state.currentAgentId;
+    }
+    updateMobileMetaPill();
+  }
+
+  async function loadAgents({ keepSelection = true } = {}) {
+    try {
+      const data = await apiFetch('/api/agents');
+      state.agents = data.agents || [];
+      const onlineList = state.agents.filter((a) => a.online);
+      const stillValid = keepSelection && onlineList.some((a) => a.id === state.currentAgentId);
+      if (!stillValid) {
+        const preferred = onlineList.find((a) => a.id === 'local') || onlineList[0];
+        state.currentAgentId = preferred ? preferred.id : '';
+        if (state.currentAgentId) {
+          localStorage.setItem(STORAGE_AGENT_KEY, state.currentAgentId);
+        }
+      }
+      renderAgentSelectors();
+    } catch {
+      // non-fatal
+    }
+  }
+
+  async function switchAgent(nextAgentId) {
+    if (!nextAgentId || nextAgentId === state.currentAgentId) return;
+    if (state.isStreaming) {
+      detachCurrentStream(false);
+    }
+    state.currentAgentId = nextAgentId;
+    localStorage.setItem(STORAGE_AGENT_KEY, nextAgentId);
+    renderAgentSelectors();
+
+    // Clear active conversation view when switching to another machine
+    startNewChat({ updateUrl: 'replace' });
+    const targetObj = state.agents.find((a) => a.id === nextAgentId);
+    showToast(`Đã chuyển sang máy: ${targetObj?.name || nextAgentId}`, 'success');
+
+    await Promise.allSettled([
+      loadSystemInfo(targetObj?.defaultCwd || ''),
+      loadModels(''),
+      loadConversations(),
+    ]);
   }
 
   async function enterWorkspace(defaults = {}) {
@@ -353,22 +442,30 @@
     if (saved.mode || defaults.mode) els.selectMode.value = saved.mode || defaults.mode;
     if (saved.effort || defaults.effort) els.selectEffort.value = saved.effort || defaults.effort;
 
-    // Load initial data in parallel
-    await Promise.allSettled([
-      loadSystemInfo(saved.cwd || defaults.cwd),
-      loadModels(saved.model || defaults.model),
-      loadPreferences(),
-      loadConversations(),
-    ]);
+    // Load available agents FIRST so X-Agent-Id is valid for all subsequent calls
+    await loadAgents({ keepSelection: true });
 
-    // Start lightweight background runs poller (4s)
+    // Load initial data in parallel for the selected agent
+    if (state.currentAgentId) {
+      await Promise.allSettled([
+        loadSystemInfo(state.currentAgentId === 'local' ? (saved.cwd || defaults.cwd) : ''),
+        loadModels(saved.model || defaults.model),
+        loadPreferences(),
+        loadConversations(),
+      ]);
+    } else {
+      await loadPreferences();
+      els.convList.innerHTML = '<div class="conv-empty">Chưa có PC Agent nào kết nối. Bấm <b>🤖 Keys</b> để kết nối PC của bạn.</div>';
+    }
+
+    // Start lightweight background runs + agent status poller (4s)
     clearInterval(state.activeRunsPoller);
     state.activeRunsPoller = setInterval(pollActiveRuns, 4000);
 
     // Restore exact session from URL (/c/<id>) first, then active background run, then last opened session
     const urlConvId = getConversationIdFromUrl();
     const lastConvId = localStorage.getItem(STORAGE_LAST_CONV_KEY);
-    if (urlConvId) {
+    if (urlConvId && state.currentAgentId) {
       await openConversation(urlConvId, { updateUrl: 'replace' });
     } else if (state.activeRuns.length > 0) {
       const preferredRun = state.activeRuns.find((r) => r.conversationId === lastConvId) || state.activeRuns[0];
@@ -541,6 +638,11 @@
 
   async function pollActiveRuns() {
     if (!state.token) return;
+    state.pollTick++;
+    if (state.pollTick % 3 === 0) {
+      loadAgents({ keepSelection: true }).catch(() => {});
+    }
+    if (!state.currentAgentId) return;
     try {
       const prevCount = state.activeRuns.length;
       const prevIds = state.activeRuns.map((r) => r.runId).join(',');
@@ -1567,12 +1669,16 @@
     setStreamingUi(true, statusText || 'Đang khởi chạy agy trên máy chủ...', startedAt);
 
     try {
+      const streamHeaders = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${state.token}`,
+      };
+      if (state.currentAgentId) {
+        streamHeaders['X-Agent-Id'] = state.currentAgentId;
+      }
       const response = await fetch(endpoint, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${state.token}`,
-        },
+        headers: streamHeaders,
         body: JSON.stringify(requestBody),
         signal: controller.signal,
       });
@@ -2081,13 +2187,230 @@
 
   function updateMobileMetaPill() {
     if (!els.mobileMetaText) return;
+    const curAgent = state.agents.find((a) => a.id === state.currentAgentId);
+    const agentTag = curAgent && !curAgent.isLocal ? `${platformIcon(curAgent.platform)} ${curAgent.name} • ` : '';
     const modelOpt = els.selectModel.options[els.selectModel.selectedIndex];
     const modelName = (modelOpt ? modelOpt.textContent : els.selectModel.value || 'AGY')
       .replace(/\s*\([^)]+\)/, '')
       .trim();
     const cwdVal = els.selectCwd.value || '';
-    const shortCwd = cwdVal.split('/').filter(Boolean).pop() || '/';
-    els.mobileMetaText.textContent = `${modelName} • /${shortCwd}`;
+    const shortCwd = cwdVal.split(/[/\\]/).filter(Boolean).pop() || '/';
+    els.mobileMetaText.textContent = `${agentTag}${modelName} • /${shortCwd}`;
+  }
+
+  // ============================================================
+  // Agents, Keys & Event Logs Modal
+  // ============================================================
+
+  async function openAgentsModal(tab = 'agents') {
+    state.agentsModalTab = tab;
+    els.modalAgents.classList.remove('hidden');
+    document.querySelectorAll('[data-agent-tab]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.agentTab === tab);
+    });
+    await renderAgentsModalBody();
+  }
+
+  async function renderAgentsModalBody() {
+    const tab = state.agentsModalTab;
+    els.modalAgentsBody.innerHTML = '<div class="muted">Đang tải...</div>';
+
+    if (tab === 'agents') {
+      await loadAgents({ keepSelection: true });
+      if (!state.agents.length) {
+        els.modalAgentsBody.innerHTML = '<div class="conv-empty">Chưa có máy nào. Hãy sang tab <b>Agent Keys</b> để tạo key và kết nối PC của bạn.</div>';
+        return;
+      }
+      const wrap = document.createElement('div');
+      wrap.className = 'agent-card-list';
+      for (const a of state.agents) {
+        const card = document.createElement('div');
+        card.className = `agent-card${a.id === state.currentAgentId ? ' agent-selected' : ''}`;
+        const ico = platformIcon(a.platform, a.isLocal);
+        const memTxt = a.metrics?.memoryPercent !== undefined ? ` • RAM ${a.metrics.memoryPercent}%` : '';
+        card.innerHTML = `
+          <div class="agent-card-info">
+            <div class="agent-card-title">
+              <span>${ico} ${escapeHtml(a.name)}</span>
+              <span class="status-pill ${a.online ? 'status-online' : 'status-offline'}">${a.online ? 'Online' : 'Offline'}</span>
+              ${a.activeRuns ? `<span class="tool-meta-chip">${a.activeRuns} tác vụ đang chạy</span>` : ''}
+            </div>
+            <div class="agent-card-sub">
+              ${escapeHtml(a.user || '')}@${escapeHtml(a.hostname || '')} • ${escapeHtml(a.platform || '')}${a.arch ? '/' + escapeHtml(a.arch) : ''}${memTxt}
+            </div>
+            ${a.defaultCwd ? `<div class="agent-card-sub">CWD: ${escapeHtml(a.defaultCwd)}</div>` : ''}
+          </div>
+          <div style="display:flex;gap:6px;">
+            ${
+              a.id === state.currentAgentId
+                ? '<span class="btn btn-ghost btn-xs">✓ Đang chọn</span>'
+                : `<button type="button" class="btn btn-primary btn-xs btn-pick-agent" ${!a.online ? 'disabled' : ''}>Chọn máy này</button>`
+            }
+          </div>
+        `;
+        const pickBtn = card.querySelector('.btn-pick-agent');
+        if (pickBtn) {
+          pickBtn.addEventListener('click', async () => {
+            els.modalAgents.classList.add('hidden');
+            await switchAgent(a.id);
+          });
+        }
+        wrap.appendChild(card);
+      }
+      els.modalAgentsBody.innerHTML = '';
+      els.modalAgentsBody.appendChild(wrap);
+      return;
+    }
+
+    if (tab === 'keys') {
+      try {
+        const data = await apiFetch('/api/agent-keys');
+        const keys = data.keys || [];
+        els.modalAgentsBody.innerHTML = '';
+
+        const form = document.createElement('form');
+        form.className = 'key-create-row';
+        form.innerHTML = `
+          <input id="new-agent-key-name" type="text" placeholder="Tên máy PC (VD: PC nhà Windows, MacBook Pro)..." required />
+          <button type="submit" class="btn btn-primary btn-sm">+ Tạo Agent Key</button>
+        `;
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const nameInput = form.querySelector('#new-agent-key-name');
+          const name = nameInput.value.trim();
+          if (!name) return;
+          try {
+            const created = await apiFetch('/api/agent-keys', {
+              method: 'POST',
+              body: { name },
+            });
+            state.lastCreatedKey = created;
+            showToast(`Đã tạo Agent Key cho "${name}"`, 'success');
+            await renderAgentsModalBody();
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+        els.modalAgentsBody.appendChild(form);
+
+        if (state.lastCreatedKey?.plainKey) {
+          const k = state.lastCreatedKey;
+          const secretBox = document.createElement('div');
+          secretBox.className = 'key-secret-box';
+          secretBox.innerHTML = `
+            <div style="font-weight:700;font-size:13px;color:var(--green-text);">🔑 Agent Key vừa tạo (chỉ hiển thị 1 lần duy nhất — hãy copy ngay):</div>
+            <div class="key-secret-code">
+              <span style="flex:1;">${escapeHtml(k.plainKey)}</span>
+              <button type="button" class="btn btn-primary btn-xs btn-copy-plain-key">Copy Key</button>
+            </div>
+            <div style="font-size:12px;color:var(--text-secondary);margin-top:6px;">
+              Chạy PC Agent Client (Windows / macOS / Linux) với key này hoặc đăng nhập trực tiếp bằng tài khoản <code>hotrogiaiphapso.info</code> trong app Systray:
+            </div>
+            <pre class="tool-pre" style="margin-top:6px;">python3 tray_app.py --server ${escapeHtml(k.wsUrl)} --key ${escapeHtml(k.plainKey)} --name "${escapeHtml(k.key.name)}"</pre>
+          `;
+          secretBox.querySelector('.btn-copy-plain-key').addEventListener('click', () => {
+            navigator.clipboard?.writeText(k.plainKey);
+            showToast('Đã copy Agent Key!', 'success');
+          });
+          els.modalAgentsBody.appendChild(secretBox);
+        }
+
+        if (!keys.length) {
+          const empty = document.createElement('div');
+          empty.className = 'conv-empty';
+          empty.textContent = 'Chưa có Agent Key nào. Tạo một key ở trên để ghép nối PC của bạn.';
+          els.modalAgentsBody.appendChild(empty);
+          return;
+        }
+
+        const list = document.createElement('div');
+        list.className = 'agent-card-list';
+        for (const k of keys) {
+          const card = document.createElement('div');
+          card.className = 'agent-card';
+          const online = Boolean(k.connectedAgent?.online);
+          card.innerHTML = `
+            <div class="agent-card-info">
+              <div class="agent-card-title">
+                <span>🔑 ${escapeHtml(k.name)}</span>
+                <span class="status-pill ${online ? 'status-online' : 'status-offline'}">${online ? 'Đang kết nối' : 'Chưa kết nối'}</span>
+              </div>
+              <div class="agent-card-sub">
+                Prefix: ${escapeHtml(k.prefix)}... • Chủ sở hữu: ${escapeHtml(k.ownerUsername)} • Dùng gần nhất: ${k.lastUsedAt ? timeAgo(k.lastUsedAt) : 'chưa dùng'}
+              </div>
+              ${k.lastAgentInfo ? `<div class="agent-card-sub">Máy: ${escapeHtml(k.lastAgentInfo.hostname || '')} (${escapeHtml(k.lastAgentInfo.platform || '')})</div>` : ''}
+            </div>
+            <button type="button" class="btn btn-danger btn-xs btn-revoke-key">Thu hồi</button>
+          `;
+          card.querySelector('.btn-revoke-key').addEventListener('click', async () => {
+            if (!confirm(`Thu hồi key "${k.name}" và ngắt kết nối PC đang dùng key này?`)) return;
+            try {
+              await apiFetch(`/api/agent-keys/${encodeURIComponent(k.id)}`, { method: 'DELETE' });
+              if (state.lastCreatedKey?.key?.id === k.id) state.lastCreatedKey = null;
+              showToast('Đã thu hồi Agent Key', 'success');
+              await loadAgents({ keepSelection: true });
+              await renderAgentsModalBody();
+            } catch (err) {
+              showToast(err.message, 'error');
+            }
+          });
+          list.appendChild(card);
+        }
+        els.modalAgentsBody.appendChild(list);
+      } catch (err) {
+        els.modalAgentsBody.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
+      }
+      return;
+    }
+
+    if (tab === 'logs') {
+      try {
+        const agentParam = state.currentAgentId && state.currentAgentId !== 'local' ? `&agentId=${encodeURIComponent(state.currentAgentId)}` : '';
+        const data = await apiFetch(`/api/agents/events?limit=100${agentParam}`);
+        const serverEvents = data.events || [];
+        const agentEvents = data.agentEvents || [];
+        const merged = [
+          ...serverEvents.map((e) => ({ ...e, src: 'hub' })),
+          ...agentEvents.map((e) => ({ ...e, src: 'pc' })),
+        ].sort((a, b) => new Date(b.ts).getTime() - new Date(a.ts).getTime());
+
+        els.modalAgentsBody.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <span class="muted" style="font-size:12.5px;">Nhật ký sự kiện kết nối, xác thực &amp; thực thi (${merged.length} mục)</span>
+            <button type="button" id="btn-refresh-agent-logs" class="btn btn-secondary btn-xs">↻ Tải lại</button>
+          </div>
+        `;
+        els.modalAgentsBody.querySelector('#btn-refresh-agent-logs').addEventListener('click', renderAgentsModalBody);
+
+        if (!merged.length) {
+          els.modalAgentsBody.innerHTML += '<div class="conv-empty">Chưa có sự kiện nào được ghi nhận.</div>';
+          return;
+        }
+        const list = document.createElement('div');
+        list.className = 'event-log-list';
+        for (const ev of merged.slice(0, 150)) {
+          const lvl = ['info', 'warn', 'error'].includes(ev.level) ? ev.level : 'info';
+          const row = document.createElement('div');
+          row.className = 'event-log-row';
+          const tStr = ev.ts ? new Date(ev.ts).toLocaleTimeString('vi-VN') : '';
+          row.innerHTML = `
+            <span class="event-lvl event-lvl-${lvl}">${lvl}</span>
+            <div style="flex:1;min-width:0;">
+              <div style="font-weight:600;font-size:12px;">
+                ${escapeHtml(ev.action || 'event')}
+                ${ev.agentName ? `<span class="muted">• ${escapeHtml(ev.agentName)}</span>` : ''}
+                <span class="muted" style="float:right;font-family:var(--font-mono);font-size:11px;">${escapeHtml(tStr)}</span>
+              </div>
+              <div style="color:var(--text-secondary);word-break:break-word;">${escapeHtml(ev.message || '')}</div>
+            </div>
+          `;
+          list.appendChild(row);
+        }
+        els.modalAgentsBody.appendChild(list);
+      } catch (err) {
+        els.modalAgentsBody.innerHTML = `<div class="alert alert-error">${escapeHtml(err.message)}</div>`;
+      }
+    }
   }
 
   function openControlsSheet() {
@@ -2124,6 +2447,26 @@
   els.btnMobileSettings?.addEventListener('click', openControlsSheet);
   els.btnCloseControls?.addEventListener('click', closeControlsSheet);
   els.controlsBackdrop?.addEventListener('click', closeControlsSheet);
+
+  els.btnSheetAgents?.addEventListener('click', () => {
+    closeControlsSheet();
+    openAgentsModal('agents');
+  });
+  els.btnOpenAgents?.addEventListener('click', () => {
+    closeMobileSidebar();
+    openAgentsModal('agents');
+  });
+  document.querySelectorAll('[data-agent-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => openAgentsModal(btn.dataset.agentTab));
+  });
+  els.selectAgentSidebar?.addEventListener('change', () => {
+    switchAgent(els.selectAgentSidebar.value);
+    closeMobileSidebar();
+  });
+  els.selectAgent?.addEventListener('change', () => {
+    switchAgent(els.selectAgent.value);
+    closeControlsSheet();
+  });
 
   els.btnSheetSystem?.addEventListener('click', () => {
     closeControlsSheet();

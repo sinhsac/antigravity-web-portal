@@ -3,3 +3,10 @@ node_modules/
 data/
 logs/
 *.log
+agent-client/.venv/
+agent-client/__pycache__/
+agent-client/build/
+agent-client/dist/
+agent-client/*.spec
+agent-client/start-hidden.vbs
+*.pyc

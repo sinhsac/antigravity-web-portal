@@ -28,7 +28,14 @@ function isAdminUser(user) {
   return String(user.role || '').trim().toLowerCase() === 'admin';
 }
 
-const isUserAllowed = isAdminUser;
+function isPortalUserAllowed(user) {
+  if (!user || typeof user !== 'object') return false;
+  if (user.status && String(user.status).toLowerCase() !== 'active') return false;
+  if (isAdminUser(user)) return true;
+  return Boolean(config.allowRemoteUsers);
+}
+
+const isUserAllowed = isPortalUserAllowed;
 
 async function callAuthApi(endpoint, { method = 'GET', token = null, body = null, timeoutMs = 12000 } = {}) {
   const url = `${config.authApiBase}${endpoint.startsWith('/') ? endpoint : '/' + endpoint}`;
@@ -99,7 +106,7 @@ async function verifyToken(token, { bypassCache = false } = {}) {
   }
 
   const user = result.data;
-  if (!isAdminUser(user)) {
+  if (!isPortalUserAllowed(user)) {
     tokenCache.delete(key);
     return {
       valid: false,
@@ -147,6 +154,7 @@ module.exports = {
   verifyToken,
   invalidateTokenCache,
   isAdminUser,
+  isPortalUserAllowed,
   isUserAllowed,
   extractBearerToken,
   requireAuth,

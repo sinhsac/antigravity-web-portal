@@ -1,0 +1,671 @@
+'use strict';
+
+const crypto = require('crypto');
+const { WebSocketServer } = require('ws');
+const config = require('./config');
+const agentKeyStore = require('./agentKeyStore');
+
+const MAX_BUFFERED_EVENTS = 8000;
+const RECENT_RUN_TTL_MS = 90 * 1000;
+const MAX_EVENT_LOG = 300;
+const HANDSHAKE_TIMEOUT_MS = 12000;
+const HEARTBEAT_STALE_MS = 65000;
+
+// Connected remote agents indexed by agentId (e.g. "remote:<keyId>")
+const connectedAgents = new Map();
+// Active & recently finished remote chat runs indexed by runId (decoupled from browser SSE)
+const remoteRuns = new Map();
+const recentRemoteRuns = new Map();
+// Rolling server-side event log for remote agents
+const eventLogs = [];
+
+function recordEvent({ level = 'info', agentId = null, agentName = '', ownerUserId = null, ownerUsername = '', action = '', message = '' }) {
+  eventLogs.unshift({
+    id: crypto.randomUUID(),
+    ts: new Date().toISOString(),
+    level,
+    agentId,
+    agentName,
+    ownerUserId,
+    ownerUsername,
+    action,
+    message,
+  });
+  if (eventLogs.length > MAX_EVENT_LOG) {
+    eventLogs.length = MAX_EVENT_LOG;
+  }
+}
+
+function getEventsForUser(user, { agentId = '', limit = 100 } = {}) {
+  const uid = String(user.id || user.sub || user.username);
+  const isAdmin = String(user.role || '').toLowerCase() === 'admin';
+  const filtered = eventLogs.filter((e) => {
+    if (!isAdmin && e.ownerUserId && e.ownerUserId !== uid && e.ownerUsername !== user.username) {
+      return false;
+    }
+    if (agentId && e.agentId !== agentId) return false;
+    return true;
+  });
+  return filtered.slice(0, Math.min(Math.max(Number(limit) || 100, 1), MAX_EVENT_LOG));
+}
+
+function safeSend(ws, obj) {
+  if (!ws || ws.readyState !== 1) return false;
+  try {
+    ws.send(JSON.stringify(obj));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function emitRemoteRunEvent(runState, eventName, payload) {
+  const entry = {
+    seq: ++runState.seq,
+    event: eventName,
+    payload,
+  };
+  if (
+    runState.events.length < MAX_BUFFERED_EVENTS ||
+    eventName === 'done' ||
+    eventName === 'result' ||
+    eventName === 'error'
+  ) {
+    runState.events.push(entry);
+  }
+  for (const listener of runState.subscribers) {
+    try {
+      listener(entry);
+    } catch {
+      // ignore broken subscriber
+    }
+  }
+}
+
+function finalizeRemoteRun(runState, donePayload) {
+  if (runState.finished) return;
+  runState.finished = true;
+  runState.lastStatusText = donePayload?.aborted ? 'Đã dừng' : 'Hoàn tất';
+  remoteRuns.delete(runState.runId);
+  recentRemoteRuns.set(runState.runId, runState);
+  setTimeout(() => recentRemoteRuns.delete(runState.runId), RECENT_RUN_TTL_MS).unref?.();
+  emitRemoteRunEvent(runState, 'done', donePayload || { runId: runState.runId, conversationId: runState.conversationId, exitCode: 0, aborted: false });
+  runState.subscribers.clear();
+}
+
+function findRemoteRun(agentId, runIdOrConvId) {
+  if (!runIdOrConvId) return null;
+  const checkMap = (map) => {
+    if (map.has(runIdOrConvId)) {
+      const r = map.get(runIdOrConvId);
+      if (!agentId || r.agentId === agentId) return r;
+    }
+    for (const r of map.values()) {
+      if (r.conversationId === runIdOrConvId && (!agentId || r.agentId === agentId)) {
+        return r;
+      }
+    }
+    return null;
+  };
+  return checkMap(remoteRuns) || checkMap(recentRemoteRuns);
+}
+
+function subscribeToRemoteRun(agentId, runIdOrConvId, listener) {
+  const run = findRemoteRun(agentId, runIdOrConvId);
+  if (!run) return null;
+  for (const entry of run.events) {
+    try {
+      listener(entry);
+    } catch {
+      return { run, unsubscribe: () => {} };
+    }
+  }
+  if (run.finished) {
+    return { run, unsubscribe: () => {} };
+  }
+  run.subscribers.add(listener);
+  return {
+    run,
+    unsubscribe: () => run.subscribers.delete(listener),
+  };
+}
+
+function listActiveRemoteRuns(agentId = null) {
+  const out = [];
+  for (const r of remoteRuns.values()) {
+    if (agentId && r.agentId !== agentId) continue;
+    out.push({
+      runId: r.runId,
+      agentId: r.agentId,
+      conversationId: r.conversationId,
+      promptPreview: String(r.prompt || '').slice(0, 80),
+      cwd: r.cwd,
+      model: r.model,
+      startedAt: r.startedAt,
+      lastStatusText: r.lastStatusText,
+      subscriberCount: r.subscribers.size,
+    });
+  }
+  return out;
+}
+
+function canUserAccessAgent(agent, user) {
+  if (!agent || !user) return false;
+  const isAdmin = String(user.role || '').toLowerCase() === 'admin';
+  const uid = String(user.id || user.sub || user.username);
+  if (isAdmin) return true;
+  return agent.ownerUserId === uid || agent.ownerUsername === user.username;
+}
+
+function getAgentForUser(agentId, user) {
+  const agent = connectedAgents.get(agentId);
+  if (!agent) return null;
+  if (!canUserAccessAgent(agent, user)) return null;
+  return agent;
+}
+
+function listAgentsForUser(user) {
+  const keys = agentKeyStore.listKeysForUser(user);
+  const result = [];
+  const seenKeyIds = new Set();
+
+  for (const agent of connectedAgents.values()) {
+    if (!canUserAccessAgent(agent, user)) continue;
+    seenKeyIds.add(agent.keyId);
+    result.push({
+      id: agent.agentId,
+      keyId: agent.keyId,
+      name: agent.name,
+      hostname: agent.hostname,
+      platform: agent.platform,
+      arch: agent.arch,
+      osRelease: agent.osRelease,
+      user: agent.osUser,
+      defaultCwd: agent.defaultCwd,
+      agyVersion: agent.agyVersion,
+      ownerUsername: agent.ownerUsername,
+      online: true,
+      connectedAt: agent.connectedAt,
+      lastHeartbeatAt: agent.lastHeartbeatAt,
+      activeRuns: listActiveRemoteRuns(agent.agentId).length,
+      metrics: agent.metrics || null,
+    });
+  }
+
+  // Also include paired-but-currently-offline keys that have connected before
+  for (const k of keys) {
+    if (seenKeyIds.has(k.id)) continue;
+    if (!k.lastAgentInfo) continue;
+    result.push({
+      id: k.lastAgentInfo.agentId || `remote:${k.id}`,
+      keyId: k.id,
+      name: k.name || k.lastAgentInfo.name || k.lastAgentInfo.hostname || 'PC Agent',
+      hostname: k.lastAgentInfo.hostname || '',
+      platform: k.lastAgentInfo.platform || 'unknown',
+      arch: k.lastAgentInfo.arch || '',
+      osRelease: '',
+      user: k.lastAgentInfo.user || '',
+      defaultCwd: k.lastAgentInfo.defaultCwd || '',
+      agyVersion: '',
+      ownerUsername: k.ownerUsername,
+      online: false,
+      connectedAt: null,
+      lastHeartbeatAt: k.lastUsedAt,
+      activeRuns: 0,
+      metrics: null,
+    });
+  }
+
+  result.sort((a, b) => {
+    if (a.online !== b.online) return a.online ? -1 : 1;
+    return String(a.name || '').localeCompare(String(b.name || ''));
+  });
+  return result;
+}
+
+function callRpc(agentId, method, params = {}, timeoutMs = 45000) {
+  const agent = connectedAgents.get(agentId);
+  if (!agent || agent.ws.readyState !== 1) {
+    const err = new Error('PC Agent hiện đang offline hoặc đã mất kết nối.');
+    err.statusCode = 503;
+    return Promise.reject(err);
+  }
+
+  const reqId = crypto.randomUUID();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      agent.pendingRpcs.delete(reqId);
+      const err = new Error(`PC Agent "${agent.name}" không phản hồi sau ${Math.round(timeoutMs / 1000)}s (${method}).`);
+      err.statusCode = 504;
+      reject(err);
+    }, timeoutMs);
+
+    agent.pendingRpcs.set(reqId, {
+      resolve: (data) => {
+        clearTimeout(timer);
+        resolve(data);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    });
+
+    const sent = safeSend(agent.ws, {
+      type: 'rpc_req',
+      reqId,
+      method,
+      params,
+    });
+    if (!sent) {
+      clearTimeout(timer);
+      agent.pendingRpcs.delete(reqId);
+      const err = new Error('Không gửi được lệnh tới PC Agent (socket đã đóng).');
+      err.statusCode = 503;
+      reject(err);
+    }
+  });
+}
+
+async function startRemoteChatRun(agentId, options) {
+  const agent = connectedAgents.get(agentId);
+  if (!agent || agent.ws.readyState !== 1) {
+    const err = new Error('PC Agent hiện đang offline.');
+    err.statusCode = 503;
+    throw err;
+  }
+
+  const runId = crypto.randomUUID();
+  const runState = {
+    runId,
+    agentId,
+    prompt: String(options.prompt || ''),
+    conversationId: options.conversationId || null,
+    cwd: options.cwd || agent.defaultCwd || '',
+    model: options.model || '',
+    startedAt: new Date().toISOString(),
+    lastStatusText: `Đang gửi tới ${agent.name}...`,
+    aborted: false,
+    finished: false,
+    seq: 0,
+    events: [],
+    subscribers: new Set(),
+  };
+
+  remoteRuns.set(runId, runState);
+  emitRemoteRunEvent(runState, 'run_started', {
+    runId,
+    agentId,
+    conversationId: runState.conversationId,
+    prompt: runState.prompt,
+    model: runState.model,
+    cwd: runState.cwd,
+    startedAt: runState.startedAt,
+  });
+
+  try {
+    const res = await callRpc(
+      agentId,
+      'start_chat_run',
+      {
+        runId,
+        prompt: runState.prompt,
+        conversationId: runState.conversationId || '',
+        model: options.model || '',
+        mode: options.mode || 'dangerously-skip-permissions',
+        effort: options.effort || '',
+        cwd: options.cwd || '',
+        disableSlashCommands: Boolean(options.disableSlashCommands),
+      },
+      20000
+    );
+
+    if (res?.conversationId) {
+      runState.conversationId = res.conversationId;
+    }
+    recordEvent({
+      level: 'info',
+      agentId,
+      agentName: agent.name,
+      ownerUserId: agent.ownerUserId,
+      ownerUsername: agent.ownerUsername,
+      action: 'chat_start',
+      message: `Bắt đầu chat: "${runState.prompt.slice(0, 70)}"`,
+    });
+    return runState;
+  } catch (err) {
+    emitRemoteRunEvent(runState, 'error', { error: err.message });
+    finalizeRemoteRun(runState, {
+      runId,
+      conversationId: runState.conversationId,
+      exitCode: 1,
+      aborted: false,
+      stderr: err.message,
+    });
+    throw err;
+  }
+}
+
+async function stopRemoteRun(agentId, { runId, conversationId }) {
+  const target = findRemoteRun(agentId, runId || conversationId);
+  if (target) target.aborted = true;
+  try {
+    const res = await callRpc(agentId, 'stop_chat_run', {
+      runId: runId || target?.runId || '',
+      conversationId: conversationId || target?.conversationId || '',
+    }, 10000);
+    return Boolean(res?.stopped);
+  } catch {
+    return false;
+  }
+}
+
+function disconnectAgentsByKeyId(keyId) {
+  let count = 0;
+  for (const agent of connectedAgents.values()) {
+    if (agent.keyId === keyId) {
+      safeSend(agent.ws, { type: 'auth_error', error: 'Agent Key đã bị thu hồi từ Web Portal.' });
+      try {
+        agent.ws.close(4003, 'Key revoked');
+      } catch {
+        // ignore
+      }
+      count++;
+    }
+  }
+  return count;
+}
+
+function handleAgentMessage(agent, msg) {
+  if (!msg || typeof msg !== 'object') return;
+
+  if (msg.type === 'heartbeat') {
+    agent.lastHeartbeatAt = new Date().toISOString();
+    agent.lastHeartbeatMs = Date.now();
+    if (msg.metrics) agent.metrics = msg.metrics;
+    return;
+  }
+
+  if (msg.type === 'rpc_res' && msg.reqId) {
+    const pending = agent.pendingRpcs.get(msg.reqId);
+    if (!pending) return;
+    agent.pendingRpcs.delete(msg.reqId);
+    if (msg.ok) {
+      pending.resolve(msg.data);
+    } else {
+      const err = new Error(msg.error || 'Lỗi từ PC Agent.');
+      err.statusCode = msg.statusCode || 500;
+      pending.reject(err);
+    }
+    return;
+  }
+
+  if (msg.type === 'run_event' && msg.runId) {
+    const runState = remoteRuns.get(msg.runId);
+    if (!runState || runState.agentId !== agent.agentId) return;
+
+    const eventName = msg.event || 'agy_event';
+    const payload = msg.payload || {};
+
+    const cid =
+      payload.conversation_id ||
+      payload.step_update?.conversation_id ||
+      payload.result?.conversation_id ||
+      payload.conversationId;
+    if (cid && !runState.conversationId) {
+      runState.conversationId = cid;
+    }
+
+    if (eventName === 'init') {
+      runState.lastStatusText = `${agent.name}: AGY đang xử lý...`;
+    } else if (eventName === 'step_update' && payload.step_update) {
+      const su = payload.step_update;
+      if (su.step_type === 'tool') {
+        runState.lastStatusText = `${agent.name}: ${su.state === 'DONE' ? 'xong' : 'đang chạy'} ${su.tool_name || 'tool'}`;
+      } else if (su.step_type === 'agent_response') {
+        if (su.thinking_delta) runState.lastStatusText = `${agent.name}: đang suy luận...`;
+        if (su.text_delta) runState.lastStatusText = `${agent.name}: đang trả lời...`;
+      }
+    }
+
+    if (eventName === 'done') {
+      recordEvent({
+        level: payload.exitCode === 0 ? 'info' : 'warn',
+        agentId: agent.agentId,
+        agentName: agent.name,
+        ownerUserId: agent.ownerUserId,
+        ownerUsername: agent.ownerUsername,
+        action: 'chat_done',
+        message: `Kết thúc phiên chat (exit ${payload.exitCode ?? 0}${payload.aborted ? ', đã dừng' : ''})`,
+      });
+      finalizeRemoteRun(runState, payload);
+      return;
+    }
+
+    emitRemoteRunEvent(runState, eventName, payload);
+    return;
+  }
+
+  if (msg.type === 'event_log' && msg.entry) {
+    recordEvent({
+      level: msg.entry.level || 'info',
+      agentId: agent.agentId,
+      agentName: agent.name,
+      ownerUserId: agent.ownerUserId,
+      ownerUsername: agent.ownerUsername,
+      action: msg.entry.action || 'agent_log',
+      message: String(msg.entry.message || '').slice(0, 300),
+    });
+  }
+}
+
+function attachWebSocketServer(httpServer) {
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: 16 * 1024 * 1024,
+  });
+
+  httpServer.on('upgrade', (req, socket, head) => {
+    const pathname = (req.url || '').split('?')[0];
+    if (pathname !== '/agent/ws') {
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  });
+
+  wss.on('connection', (ws, req) => {
+    const remoteIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '';
+    let authedAgent = null;
+
+    const handshakeTimer = setTimeout(() => {
+      if (!authedAgent) {
+        safeSend(ws, { type: 'auth_error', error: 'Handshake timeout (chưa gửi gói tin hello).' });
+        ws.close(4000, 'Handshake timeout');
+      }
+    }, HANDSHAKE_TIMEOUT_MS);
+
+    ws.on('message', (rawBuf) => {
+      let msg;
+      try {
+        msg = JSON.parse(rawBuf.toString('utf8'));
+      } catch {
+        return;
+      }
+
+      if (!authedAgent) {
+        if (msg.type !== 'hello') {
+          safeSend(ws, { type: 'auth_error', error: 'Gói tin đầu tiên phải là hello.' });
+          ws.close(4001, 'Expected hello');
+          return;
+        }
+
+        const keyRec = agentKeyStore.verifyPlainKey(msg.agentKey);
+        if (!keyRec) {
+          recordEvent({
+            level: 'warn',
+            action: 'auth_failed',
+            message: `Agent từ ${remoteIp} gửi Agent Key không hợp lệ hoặc đã bị thu hồi.`,
+          });
+          safeSend(ws, { type: 'auth_error', error: 'Agent Key không hợp lệ hoặc đã bị thu hồi.' });
+          ws.close(4001, 'Invalid key');
+          return;
+        }
+
+        // Respect ALLOW_REMOTE_USERS flag if owner is non-admin
+        if (!config.allowRemoteUsers && keyRec.ownerRole !== 'admin') {
+          safeSend(ws, { type: 'auth_error', error: 'Hệ thống đang bật chế độ chỉ cho phép admin.' });
+          ws.close(4003, 'Admin only');
+          return;
+        }
+
+        clearTimeout(handshakeTimer);
+        const agentId = `remote:${keyRec.id}`;
+
+        // Replace any stale connection for this exact key
+        const prev = connectedAgents.get(agentId);
+        if (prev && prev.ws !== ws) {
+          try {
+            prev.ws.close(4002, 'Replaced by newer connection');
+          } catch {
+            // ignore
+          }
+        }
+
+        authedAgent = {
+          agentId,
+          keyId: keyRec.id,
+          ownerUserId: keyRec.ownerUserId,
+          ownerUsername: keyRec.ownerUsername,
+          ownerRole: keyRec.ownerRole,
+          name: String(msg.name || keyRec.name || msg.hostname || 'PC Agent').slice(0, 80),
+          hostname: String(msg.hostname || 'unknown').slice(0, 80),
+          platform: String(msg.platform || 'unknown').slice(0, 32),
+          arch: String(msg.arch || '').slice(0, 24),
+          osRelease: String(msg.osRelease || '').slice(0, 64),
+          osUser: String(msg.user || '').slice(0, 64),
+          defaultCwd: String(msg.defaultCwd || '').slice(0, 260),
+          agyVersion: String(msg.agyVersion || '').slice(0, 64),
+          remoteIp: String(remoteIp),
+          connectedAt: new Date().toISOString(),
+          lastHeartbeatAt: new Date().toISOString(),
+          lastHeartbeatMs: Date.now(),
+          metrics: msg.metrics || null,
+          ws,
+          pendingRpcs: new Map(),
+        };
+
+        connectedAgents.set(agentId, authedAgent);
+        agentKeyStore.updateKeyAgentInfo(keyRec.id, authedAgent);
+
+        safeSend(ws, {
+          type: 'welcome',
+          agentId,
+          keyId: keyRec.id,
+          keyName: keyRec.name,
+          ownerUsername: keyRec.ownerUsername,
+          serverTime: new Date().toISOString(),
+        });
+
+        recordEvent({
+          level: 'info',
+          agentId,
+          agentName: authedAgent.name,
+          ownerUserId: authedAgent.ownerUserId,
+          ownerUsername: authedAgent.ownerUsername,
+          action: 'connected',
+          message: `PC Agent "${authedAgent.name}" (${authedAgent.platform}/${authedAgent.hostname}) đã kết nối từ ${remoteIp}`,
+        });
+        return;
+      }
+
+      handleAgentMessage(authedAgent, msg);
+    });
+
+    ws.on('close', (code) => {
+      clearTimeout(handshakeTimer);
+      if (!authedAgent) return;
+
+      // Only remove if this socket is still the active socket for this agentId
+      if (connectedAgents.get(authedAgent.agentId)?.ws === ws) {
+        connectedAgents.delete(authedAgent.agentId);
+      }
+
+      // Reject all in-flight RPCs
+      for (const pending of authedAgent.pendingRpcs.values()) {
+        const err = new Error(`PC Agent "${authedAgent.name}" đã ngắt kết nối.`);
+        err.statusCode = 503;
+        pending.reject(err);
+      }
+      authedAgent.pendingRpcs.clear();
+
+      // Fail any active remote runs bound to this disconnected socket
+      for (const run of remoteRuns.values()) {
+        if (run.agentId === authedAgent.agentId) {
+          emitRemoteRunEvent(run, 'error', { error: `PC Agent "${authedAgent.name}" bị ngắt kết nối giữa chừng.` });
+          finalizeRemoteRun(run, {
+            runId: run.runId,
+            conversationId: run.conversationId,
+            exitCode: 1,
+            aborted: false,
+            stderr: 'Agent disconnected',
+          });
+        }
+      }
+
+      recordEvent({
+        level: 'warn',
+        agentId: authedAgent.agentId,
+        agentName: authedAgent.name,
+        ownerUserId: authedAgent.ownerUserId,
+        ownerUsername: authedAgent.ownerUsername,
+        action: 'disconnected',
+        message: `PC Agent "${authedAgent.name}" đã ngắt kết nối (code ${code})`,
+      });
+    });
+
+    ws.on('error', () => {
+      // handled in close
+    });
+  });
+
+  // Periodic stale-socket reaper
+  const reaper = setInterval(() => {
+    const now = Date.now();
+    for (const agent of connectedAgents.values()) {
+      if (now - agent.lastHeartbeatMs > HEARTBEAT_STALE_MS) {
+        try {
+          agent.ws.terminate();
+        } catch {
+          // ignore
+        }
+      } else {
+        try {
+          agent.ws.ping();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, 25000);
+  reaper.unref?.();
+
+  return wss;
+}
+
+module.exports = {
+  attachWebSocketServer,
+  recordEvent,
+  getEventsForUser,
+  getAgentForUser,
+  listAgentsForUser,
+  callRpc,
+  startRemoteChatRun,
+  stopRemoteRun,
+  subscribeToRemoteRun,
+  findRemoteRun,
+  listActiveRemoteRuns,
+  disconnectAgentsByKeyId,
+};

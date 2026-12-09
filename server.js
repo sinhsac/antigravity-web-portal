@@ -1,5 +1,7 @@
 'use strict';
 
+const http = require('http');
+const os = require('os');
 const path = require('path');
 const express = require('express');
 const helmet = require('helmet');
@@ -9,6 +11,8 @@ const auth = require('./src/auth');
 const cloudSync = require('./src/cloudSync');
 const agyService = require('./src/agyService');
 const systemService = require('./src/systemService');
+const agentKeyStore = require('./src/agentKeyStore');
+const agentHub = require('./src/agentHub');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -36,17 +40,70 @@ app.use((_req, res, next) => {
 
 app.use(express.json({ limit: '4mb' }));
 
-// Strict rate limit on login endpoint (private admin-only portal)
+// Strict rate limit on login & pairing endpoints
 const loginLimiter = rateLimit({
   windowMs: 5 * 60 * 1000,
-  max: 10,
+  max: 12,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Quá nhiều lần đăng nhập. Vui lòng thử lại sau ít phút.' },
 });
 
 // ============================================================
-// Public Health & Auth Proxy (hotrogiaiphapso.info JWT API - ADMIN ONLY)
+// Helper: Resolve Target Agent ('local' vs 'remote:<keyId>')
+// ============================================================
+
+function getRequestedAgentId(req) {
+  const raw =
+    req.headers['x-agent-id'] ||
+    req.query?.agentId ||
+    req.body?.agentId ||
+    '';
+  const clean = String(raw).trim();
+  if (clean) return clean;
+  // Default to 'local' for admin; non-admin defaults to their first online remote agent
+  if (auth.isAdminUser(req.user)) return 'local';
+  const remoteList = agentHub.listAgentsForUser(req.user);
+  const firstOnline = remoteList.find((a) => a.online);
+  return firstOnline ? firstOnline.id : '';
+}
+
+function resolveTargetAgent(req, res) {
+  const agentId = getRequestedAgentId(req);
+
+  if (!agentId) {
+    res.status(400).json({
+      error: 'Bạn chưa có PC Agent nào đang kết nối. Hãy mở mục "Agents & Keys" để tạo key và kết nối máy tính của bạn.',
+      code: 'NO_AGENT_CONNECTED',
+    });
+    return null;
+  }
+
+  if (agentId === 'local') {
+    if (!auth.isAdminUser(req.user)) {
+      res.status(403).json({
+        error: 'Máy chủ trung tâm (Local Server) chỉ dành riêng cho tài khoản admin. Hãy chọn PC Agent của bạn.',
+      });
+      return null;
+    }
+    return { type: 'local', id: 'local' };
+  }
+
+  const remote = agentHub.getAgentForUser(agentId, req.user);
+  if (!remote) {
+    res.status(503).json({
+      error: 'PC Agent đã chọn hiện đang offline hoặc bạn không có quyền truy cập máy này.',
+      code: 'AGENT_OFFLINE',
+      agentId,
+    });
+    return null;
+  }
+
+  return { type: 'remote', id: remote.agentId, agent: remote };
+}
+
+// ============================================================
+// Public Health & Auth Proxy (hotrogiaiphapso.info JWT API)
 // ============================================================
 
 app.get('/api/health', (_req, res) => {
@@ -75,22 +132,19 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
     }
 
     const { token, expires_in, user } = upstream.data;
-    if (!auth.isAdminUser(user)) {
-      // Immediately revoke token on upstream if not admin
+    if (!auth.isPortalUserAllowed(user)) {
       auth.callAuthApi('/logout', { method: 'POST', token }).catch(() => {});
       return res.status(403).json({
-        error: 'Truy cập bị từ chối: Hệ thống nội bộ này chỉ cho phép duy nhất tài khoản quyền admin.',
+        error: 'Truy cập bị từ chối: Hệ thống nội bộ này hiện chỉ cho phép tài khoản quyền admin.',
       });
     }
 
-    // Double-verify live status & admin role against /me before issuing token
     const check = await auth.verifyToken(token, { bypassCache: true });
     if (!check.valid) {
       auth.callAuthApi('/logout', { method: 'POST', token }).catch(() => {});
       return res.status(check.status || 403).json({ error: check.error });
     }
 
-    // Best-effort background pull of cloud metadata from hotrogiaiphapso.info
     cloudSync.pullCloudMetadata(token).catch(() => {});
 
     return res.json({
@@ -107,8 +161,11 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
 });
 
 app.get('/api/auth/me', auth.requireAuth, (req, res) => {
+  const isAdmin = auth.isAdminUser(req.user);
   res.json({
     user: req.user,
+    isAdmin,
+    allowRemoteUsers: config.allowRemoteUsers,
     authApiBase: config.authApiBase,
     cloudSyncEnabled: config.enableCloudSync,
     defaults: {
@@ -116,6 +173,7 @@ app.get('/api/auth/me', auth.requireAuth, (req, res) => {
       mode: config.defaultMode,
       effort: config.defaultEffort,
       cwd: config.defaultCwd,
+      agentId: isAdmin ? 'local' : '',
     },
   });
 });
@@ -125,12 +183,11 @@ app.post('/api/auth/logout', auth.requireAuth, async (req, res) => {
   try {
     await auth.callAuthApi('/logout', { method: 'POST', token: req.authToken });
   } catch {
-    // ignore upstream failure on logout
+    // ignore
   }
   res.json({ message: 'Đã đăng xuất và thu hồi phiên JWT thành công.' });
 });
 
-// Proxy connected services status from hotrogiaiphapso.info
 app.get('/api/auth/services', auth.requireAuth, async (req, res) => {
   try {
     const [healthRes, summaryRes, projectsRes] = await Promise.all([
@@ -150,25 +207,217 @@ app.get('/api/auth/services', auth.requireAuth, async (req, res) => {
 });
 
 // ============================================================
-// AGY Models, Quota, Settings & Cloud Sync
+// Agents & Agent Keys Management (PC Agents over WebSocket)
 // ============================================================
 
-app.get('/api/agy/models', auth.requireAuth, async (req, res) => {
+app.get('/api/agents', auth.requireAuth, (req, res) => {
+  const isAdmin = auth.isAdminUser(req.user);
+  const agents = [];
+
+  if (isAdmin) {
+    agents.push({
+      id: 'local',
+      keyId: null,
+      name: `Local Server (${os.hostname()})`,
+      hostname: os.hostname(),
+      platform: process.platform,
+      arch: process.arch,
+      osRelease: os.release(),
+      user: os.userInfo().username,
+      defaultCwd: config.defaultCwd,
+      ownerUsername: req.user.username,
+      online: true,
+      isLocal: true,
+      activeRuns: agyService.listActiveRuns().length,
+    });
+  }
+
+  const remoteAgents = agentHub.listAgentsForUser(req.user);
+  for (const r of remoteAgents) {
+    agents.push({ ...r, isLocal: false });
+  }
+
+  res.json({
+    agents,
+    allowRemoteUsers: config.allowRemoteUsers,
+    isAdmin,
+  });
+});
+
+app.get('/api/agents/events', auth.requireAuth, async (req, res) => {
+  const agentId = String(req.query.agentId || '').trim();
+  const limit = Number(req.query.limit || 100);
+  const serverEvents = agentHub.getEventsForUser(req.user, { agentId, limit });
+
+  let agentLocalEvents = [];
+  if (agentId && agentId !== 'local') {
+    const remote = agentHub.getAgentForUser(agentId, req.user);
+    if (remote) {
+      try {
+        const resLogs = await agentHub.callRpc(remote.agentId, 'get_event_logs', { limit }, 8000);
+        agentLocalEvents = Array.isArray(resLogs?.events) ? resLogs.events : [];
+      } catch {
+        // ignore if agent busy
+      }
+    }
+  }
+
+  res.json({
+    events: serverEvents,
+    agentEvents: agentLocalEvents,
+  });
+});
+
+app.get('/api/agent-keys', auth.requireAuth, (req, res) => {
+  const keys = agentKeyStore.listKeysForUser(req.user);
+  const onlineAgents = agentHub.listAgentsForUser(req.user);
+  const onlineByKey = new Map(onlineAgents.filter((a) => a.online).map((a) => [a.keyId, a]));
+
+  res.json({
+    keys: keys.map((k) => ({
+      ...k,
+      connectedAgent: onlineByKey.get(k.id) || null,
+    })),
+  });
+});
+
+app.post('/api/agent-keys', auth.requireAuth, (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  const { key, plainKey } = agentKeyStore.createKey({
+    name: name || 'PC Agent',
+    user: req.user,
+    authToken: req.authToken,
+  });
+
+  agentHub.recordEvent({
+    level: 'info',
+    ownerUserId: String(req.user.id || req.user.username),
+    ownerUsername: req.user.username,
+    action: 'key_created',
+    message: `Tạo Agent Key "${key.name}" (${key.prefix}...)`,
+  });
+
+  const proto = req.headers['x-forwarded-proto'] === 'https' || req.secure ? 'wss' : 'ws';
+  const host = req.headers.host || 'myai.hotrogiaiphapso.info';
+
+  res.status(201).json({
+    key,
+    plainKey,
+    wsUrl: `${proto}://${host}/agent/ws`,
+  });
+});
+
+app.delete('/api/agent-keys/:id', auth.requireAuth, (req, res) => {
+  const result = agentKeyStore.revokeKey(req.params.id, req.user);
+  if (!result.ok) {
+    return res.status(result.status || 400).json({ error: result.error });
+  }
+  const disconnected = agentHub.disconnectAgentsByKeyId(req.params.id);
+  agentHub.recordEvent({
+    level: 'warn',
+    ownerUserId: String(req.user.id || req.user.username),
+    ownerUsername: req.user.username,
+    action: 'key_revoked',
+    message: `Thu hồi Agent Key "${result.key.name}" (đã ngắt ${disconnected} kết nối)`,
+  });
+  res.json({ revoked: true, disconnected, key: result.key });
+});
+
+// Direct pairing endpoint for PC Agent Clients using hotrogiaiphapso.info credentials
+app.post('/api/agent-keys/pair', loginLimiter, async (req, res) => {
+  const username = String(req.body?.username || '').trim();
+  const password = String(req.body?.password || '');
+  const name = String(req.body?.name || '').trim() || 'PC Agent';
+
+  if (!username || !password) {
+    return res.status(400).json({ error: 'Vui lòng nhập username và password của hotrogiaiphapso.info.' });
+  }
+
   try {
-    const forceRefresh = req.query.refresh === '1';
-    const models = await agyService.getModels({ forceRefresh });
-    res.json({ models, defaultModel: config.defaultModel });
+    const upstream = await auth.callAuthApi('/login', {
+      method: 'POST',
+      body: { username, password },
+    });
+    if (!upstream.ok || !upstream.data?.token) {
+      return res.status(upstream.status || 401).json({
+        error: upstream.data?.error || 'Sai thông tin đăng nhập hotrogiaiphapso.info.',
+      });
+    }
+
+    const tempToken = upstream.data.token;
+    const check = await auth.verifyToken(tempToken, { bypassCache: true });
+
+    // Always revoke temporary login JWT immediately after pairing so PC only keeps its scoped Agent Key
+    auth.invalidateTokenCache(tempToken);
+    auth.callAuthApi('/logout', { method: 'POST', token: tempToken }).catch(() => {});
+
+    if (!check.valid) {
+      return res.status(check.status || 403).json({ error: check.error });
+    }
+
+    const { key, plainKey } = agentKeyStore.createKey({
+      name,
+      user: check.user,
+    });
+
+    agentHub.recordEvent({
+      level: 'info',
+      ownerUserId: String(check.user.id || check.user.username),
+      ownerUsername: check.user.username,
+      action: 'agent_paired',
+      message: `PC Agent "${key.name}" ghép nối trực tiếp qua hotrogiaiphapso.info (${check.user.username})`,
+    });
+
+    const proto = req.headers['x-forwarded-proto'] === 'https' || req.secure ? 'wss' : 'ws';
+    const host = req.headers.host || 'myai.hotrogiaiphapso.info';
+
+    return res.status(201).json({
+      key,
+      plainKey,
+      wsUrl: `${proto}://${host}/agent/ws`,
+      user: {
+        id: check.user.id,
+        username: check.user.username,
+        role: check.user.role,
+      },
+    });
   } catch (err) {
-    res.status(500).json({ error: `Không thể lấy danh sách model từ agy: ${err.message}` });
+    return res.status(502).json({ error: `Không thể kết nối Auth API: ${err.message}` });
   }
 });
 
-app.get('/api/agy/usage', auth.requireAuth, async (_req, res) => {
+// ============================================================
+// AGY Models, Quota, Settings & Cloud Sync (Agent-Aware)
+// ============================================================
+
+app.get('/api/agy/models', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
   try {
+    const forceRefresh = req.query.refresh === '1';
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(target.id, 'get_models', { forceRefresh }, 30000);
+      return res.json(data);
+    }
+    const models = await agyService.getModels({ forceRefresh });
+    res.json({ models, defaultModel: config.defaultModel });
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ error: `Không thể lấy danh sách model từ agy: ${err.message}` });
+  }
+});
+
+app.get('/api/agy/usage', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(target.id, 'get_usage', {}, 30000);
+      return res.json(data);
+    }
     const usage = await agyService.getUsage();
     res.json(usage);
   } catch (err) {
-    res.status(500).json({ error: `Không thể lấy thông tin quota từ agy: ${err.message}` });
+    res.status(err.statusCode || 500).json({ error: `Không thể lấy thông tin quota từ agy: ${err.message}` });
   }
 });
 
@@ -205,45 +454,89 @@ app.post('/api/sync/pull', auth.requireAuth, async (req, res) => {
 });
 
 // ============================================================
-// Conversations & Full Transcript History
+// Conversations & Full Transcript History (Agent-Aware)
 // ============================================================
 
-app.get('/api/conversations', auth.requireAuth, (req, res) => {
+app.get('/api/conversations', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
   try {
     const q = String(req.query.q || '');
     const limit = Number(req.query.limit || 100);
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(target.id, 'list_conversations', { q, limit }, 25000);
+      const activeRuns = agentHub.listActiveRemoteRuns(target.id);
+      const activeCids = new Set(activeRuns.map((r) => r.conversationId).filter(Boolean));
+      const conversations = (data?.conversations || []).map((c) => ({
+        ...c,
+        isRunning: Boolean(c.isRunning || activeCids.has(c.id)),
+      }));
+      return res.json({ conversations, activeRuns });
+    }
     const conversations = agyService.listConversations({ q, limit });
     res.json({
       conversations,
       activeRuns: agyService.listActiveRuns(),
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
-app.get('/api/conversations/:id', auth.requireAuth, (req, res) => {
+app.get('/api/conversations/:id', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
   try {
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(target.id, 'get_transcript', { conversationId: req.params.id }, 30000);
+      const activeRun = agentHub.findRemoteRun(target.id, req.params.id);
+      if (activeRun && !activeRun.finished) {
+        data.isRunning = true;
+        data.activeRun = {
+          runId: activeRun.runId,
+          conversationId: activeRun.conversationId,
+          prompt: activeRun.prompt,
+          model: activeRun.model,
+          cwd: activeRun.cwd,
+          startedAt: activeRun.startedAt,
+          lastStatusText: activeRun.lastStatusText,
+        };
+      }
+      return res.json(data);
+    }
     const data = agyService.getConversationTranscript(req.params.id);
     res.json(data);
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(err.statusCode || 400).json({ error: err.message });
   }
 });
 
-app.get('/api/conversations/:id/artifacts/:name', auth.requireAuth, (req, res) => {
+app.get('/api/conversations/:id/artifacts/:name', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
   try {
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(
+        target.id,
+        'get_artifact',
+        { conversationId: req.params.id, name: req.params.name },
+        15000
+      );
+      return res.json(data);
+    }
     const content = agyService.getArtifactContent(req.params.id, req.params.name);
     if (content === null) {
       return res.status(404).json({ error: 'Artifact không tồn tại.' });
     }
     res.json({ name: req.params.name, content });
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(err.statusCode || 400).json({ error: err.message });
   }
 });
 
 app.patch('/api/conversations/:id', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
   const id = req.params.id;
   if (!/^[a-zA-Z0-9_-]{8,128}$/.test(id)) {
     return res.status(400).json({ error: 'Invalid conversation ID' });
@@ -254,17 +547,32 @@ app.patch('/api/conversations/:id', auth.requireAuth, async (req, res) => {
   if (typeof req.body?.cwd === 'string') patch.cwd = req.body.cwd.trim();
   if (typeof req.body?.model === 'string') patch.model = req.body.model.trim();
 
+  if (target.type === 'remote') {
+    try {
+      const data = await agentHub.callRpc(target.id, 'update_conversation_meta', { conversationId: id, patch }, 15000);
+      return res.json(data);
+    } catch (err) {
+      return res.status(err.statusCode || 500).json({ error: err.message });
+    }
+  }
+
   const updated = cloudSync.upsertConversationMeta(id, patch);
   cloudSync.syncConversationToCloud(req.authToken, updated).catch(() => {});
   res.json({ conversation: updated });
 });
 
 app.delete('/api/conversations/:id', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
   try {
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(target.id, 'delete_conversation', { conversationId: req.params.id }, 25000);
+      return res.json(data);
+    }
     const result = await agyService.deleteConversation(req.params.id, req.authToken);
     res.json(result);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
@@ -272,7 +580,7 @@ app.delete('/api/conversations/:id', auth.requireAuth, async (req, res) => {
 // Real-Time AGY Streaming Chat (Background-capable SSE + Live Re-Attach)
 // ============================================================
 
-function pipeRunToSse(res, runIdOrConvId) {
+function pipeSubscriberToSse(res, subscribeFn) {
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
@@ -285,7 +593,6 @@ function pipeRunToSse(res, runIdOrConvId) {
     res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
   };
 
-  // Heartbeat every 15s to prevent Apache/proxy idle disconnect during long tool runs
   const heartbeat = setInterval(() => {
     if (!closed && !res.writableEnded) {
       res.write(`: ping ${Date.now()}\n\n`);
@@ -297,11 +604,10 @@ function pipeRunToSse(res, runIdOrConvId) {
     if (closed) return;
     closed = true;
     clearInterval(heartbeat);
-    // CRITICAL: Only detach this HTTP subscriber; NEVER kill the background agy process!
     sub?.unsubscribe();
   };
 
-  sub = agyService.subscribeToRun(runIdOrConvId, (entry) => {
+  sub = subscribeFn((entry) => {
     sendSse(entry.event, entry.payload);
     if (entry.event === 'done') {
       cleanup();
@@ -318,7 +624,10 @@ function pipeRunToSse(res, runIdOrConvId) {
   res.on('close', cleanup);
 }
 
-app.post('/api/chat/stream', auth.requireAuth, (req, res) => {
+app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+
   const {
     prompt,
     conversationId,
@@ -331,6 +640,24 @@ app.post('/api/chat/stream', auth.requireAuth, (req, res) => {
 
   if (!prompt || !String(prompt).trim()) {
     return res.status(400).json({ error: 'Prompt không được để trống.' });
+  }
+
+  if (target.type === 'remote') {
+    let run;
+    try {
+      run = await agentHub.startRemoteChatRun(target.id, {
+        prompt: String(prompt),
+        conversationId: conversationId || '',
+        model: model || '',
+        mode: mode || config.defaultMode,
+        effort: effort || '',
+        cwd: cwd || target.agent.defaultCwd || '',
+        disableSlashCommands: Boolean(disableSlashCommands),
+      });
+    } catch (err) {
+      return res.status(err.statusCode || 500).json({ error: err.message });
+    }
+    return pipeSubscriberToSse(res, (listener) => agentHub.subscribeToRemoteRun(target.id, run.runId, listener));
   }
 
   let run;
@@ -349,72 +676,130 @@ app.post('/api/chat/stream', auth.requireAuth, (req, res) => {
     return res.status(err.statusCode || 400).json({ error: err.message });
   }
 
-  return pipeRunToSse(res, run.runId);
+  return pipeSubscriberToSse(res, (listener) => agyService.subscribeToRun(run.runId, listener));
 });
 
 app.post('/api/chat/attach', auth.requireAuth, (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+
   const { runId, conversationId } = req.body || {};
-  const target = runId || conversationId;
-  if (!target) {
+  const lookup = runId || conversationId;
+  if (!lookup) {
     return res.status(400).json({ error: 'Cần runId hoặc conversationId để kết nối lại.' });
   }
-  const existing = agyService.findRun(String(target));
+
+  if (target.type === 'remote') {
+    const existing = agentHub.findRemoteRun(target.id, String(lookup));
+    if (!existing) {
+      return res.status(404).json({ error: 'Không có tác vụ đang chạy trên PC Agent này.' });
+    }
+    return pipeSubscriberToSse(res, (listener) => agentHub.subscribeToRemoteRun(target.id, existing.runId, listener));
+  }
+
+  const existing = agyService.findRun(String(lookup));
   if (!existing) {
     return res.status(404).json({ error: 'Không có tác vụ đang chạy cho cuộc trò chuyện này.' });
   }
-  return pipeRunToSse(res, existing.runId);
+  return pipeSubscriberToSse(res, (listener) => agyService.subscribeToRun(existing.runId, listener));
 });
 
-app.post('/api/chat/stop', auth.requireAuth, (req, res) => {
+app.post('/api/chat/stop', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+
   const { runId, conversationId } = req.body || {};
+  if (target.type === 'remote') {
+    const stopped = await agentHub.stopRemoteRun(target.id, { runId, conversationId });
+    return res.json({ stopped });
+  }
+
   let stopped = false;
   if (runId) stopped = agyService.stopRunById(String(runId));
   if (!stopped && conversationId) stopped = agyService.stopConversationRun(String(conversationId));
   res.json({ stopped });
 });
 
-app.get('/api/chat/active', auth.requireAuth, (_req, res) => {
+app.get('/api/chat/active', auth.requireAuth, (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  if (target.type === 'remote') {
+    return res.json({ activeRuns: agentHub.listActiveRemoteRuns(target.id) });
+  }
   res.json({ activeRuns: agyService.listActiveRuns() });
 });
 
 // ============================================================
-// Direct Machine Interaction: System Stats, Quick Shell, Files
+// Direct Machine Interaction: System Stats, Quick Shell, Files (Agent-Aware)
 // ============================================================
 
-app.get('/api/system/info', auth.requireAuth, async (_req, res) => {
+app.get('/api/system/info', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
   try {
+    if (target.type === 'remote') {
+      const info = await agentHub.callRpc(target.id, 'get_system_info', {}, 20000);
+      return res.json(info);
+    }
     const info = await systemService.getSystemInfo();
     res.json(info);
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err.statusCode || 500).json({ error: err.message });
   }
 });
 
 app.post('/api/system/exec', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
   try {
     const { command, cwd } = req.body || {};
+    if (target.type === 'remote') {
+      const result = await agentHub.callRpc(target.id, 'exec_shell', { command, cwd }, 70000);
+      agentHub.recordEvent({
+        level: 'info',
+        agentId: target.id,
+        agentName: target.agent.name,
+        ownerUserId: target.agent.ownerUserId,
+        ownerUsername: target.agent.ownerUsername,
+        action: 'shell_exec',
+        message: `$ ${String(command || '').slice(0, 80)} (exit ${result?.exitCode ?? '?'})`,
+      });
+      return res.json(result);
+    }
     const result = await systemService.runShellCommand(command, cwd);
     res.json(result);
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(err.statusCode || 400).json({ error: err.message });
   }
 });
 
-app.get('/api/system/files', auth.requireAuth, (req, res) => {
+app.get('/api/system/files', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
   try {
-    const dir = String(req.query.path || config.defaultCwd);
-    res.json(systemService.listDirectory(dir));
+    const dir = String(req.query.path || '');
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(target.id, 'list_files', { path: dir }, 15000);
+      return res.json(data);
+    }
+    res.json(systemService.listDirectory(dir || config.defaultCwd));
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(err.statusCode || 400).json({ error: err.message });
   }
 });
 
-app.get('/api/system/file-preview', auth.requireAuth, (req, res) => {
+app.get('/api/system/file-preview', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
   try {
     const filePath = String(req.query.path || '');
+    if (target.type === 'remote') {
+      const data = await agentHub.callRpc(target.id, 'read_file_preview', { path: filePath }, 15000);
+      return res.json(data);
+    }
     res.json(systemService.readFilePreview(filePath));
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    res.status(err.statusCode || 400).json({ error: err.message });
   }
 });
 
@@ -442,9 +827,12 @@ app.get('*', (_req, res) => {
   res.sendFile(path.join(publicDir, 'index.html'));
 });
 
-// Start server
-app.listen(config.port, config.host, () => {
-  console.log(`[myai] Listening on http://${config.host}:${config.port}`);
-  console.log(`[myai] Auth API: ${config.authApiBase} (STRICT ADMIN-ONLY ENFORCED)`);
+// Create HTTP server & attach WebSocket Agent Hub at /agent/ws
+const server = http.createServer(app);
+agentHub.attachWebSocketServer(server);
+
+server.listen(config.port, config.host, () => {
+  console.log(`[myai] Listening on http://${config.host}:${config.port} (WS Hub: /agent/ws)`);
+  console.log(`[myai] Auth API: ${config.authApiBase} (local: ADMIN-ONLY, allowRemoteUsers: ${config.allowRemoteUsers})`);
   console.log(`[myai] AGY binary: ${config.agyBin}`);
 });
