@@ -1788,6 +1788,14 @@
             md.appendChild(renderMarkdown(r.response));
             blocksWrap.appendChild(md);
           }
+        } else if (eventName === 'agent_reconnecting') {
+          els.streamStatusText.textContent =
+            payload.message || 'PC Agent tạm mất kết nối, đang tự nối lại (AGY vẫn chạy)...';
+          showToast('PC Agent tạm mất kết nối — đang tự nối lại, AGY vẫn đang chạy trên PC.', 'info');
+        } else if (eventName === 'agent_reconnected') {
+          els.streamStatusText.textContent =
+            payload.message || 'PC Agent đã kết nối lại — đang đồng bộ tiếp tiến trình AGY...';
+          showToast('PC Agent đã kết nối lại thành công!', 'success');
         } else if (eventName === 'error') {
           const errBox = document.createElement('div');
           errBox.className = 'alert alert-error';

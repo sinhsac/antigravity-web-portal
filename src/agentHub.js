@@ -7,6 +7,7 @@ const agentKeyStore = require('./agentKeyStore');
 
 const MAX_BUFFERED_EVENTS = 8000;
 const RECENT_RUN_TTL_MS = 90 * 1000;
+const DISCONNECT_GRACE_MS = 10 * 60 * 1000; // Keep remote runs alive for 10 min while PC auto-reconnects
 const MAX_EVENT_LOG = 300;
 const HANDSHAKE_TIMEOUT_MS = 12000;
 const HEARTBEAT_STALE_MS = 65000;
@@ -85,6 +86,10 @@ function emitRemoteRunEvent(runState, eventName, payload) {
 function finalizeRemoteRun(runState, donePayload) {
   if (runState.finished) return;
   runState.finished = true;
+  if (runState.graceTimer) {
+    clearTimeout(runState.graceTimer);
+    runState.graceTimer = null;
+  }
   runState.lastStatusText = donePayload?.aborted ? 'Đã dừng' : 'Hoàn tất';
   remoteRuns.delete(runState.runId);
   recentRemoteRuns.set(runState.runId, runState);
@@ -288,6 +293,8 @@ async function startRemoteChatRun(agentId, options) {
     aborted: false,
     finished: false,
     seq: 0,
+    lastPcSeq: 0,
+    graceTimer: null,
     events: [],
     subscribers: new Set(),
   };
@@ -403,6 +410,17 @@ function handleAgentMessage(agent, msg) {
   if (msg.type === 'run_event' && msg.runId) {
     const runState = remoteRuns.get(msg.runId);
     if (!runState || runState.agentId !== agent.agentId) return;
+
+    // Deduplicate replayed events after seamless PC Agent reconnect
+    if (typeof msg.seq === 'number' && msg.seq > 0) {
+      if (msg.seq <= runState.lastPcSeq) return;
+      runState.lastPcSeq = msg.seq;
+    }
+
+    if (runState.graceTimer) {
+      clearTimeout(runState.graceTimer);
+      runState.graceTimer = null;
+    }
 
     const eventName = msg.event || 'agy_event';
     const payload = msg.payload || {};
@@ -560,6 +578,59 @@ function attachWebSocketServer(httpServer) {
         connectedAgents.set(agentId, authedAgent);
         agentKeyStore.updateKeyAgentInfo(keyRec.id, authedAgent);
 
+        // Resume any active runs waiting in grace period AND re-hydrate runs that survived a server restart
+        const activeRunSeqs = {};
+        for (const run of remoteRuns.values()) {
+          if (run.agentId !== agentId) continue;
+          activeRunSeqs[run.runId] = run.lastPcSeq || 0;
+          if (run.graceTimer) {
+            clearTimeout(run.graceTimer);
+            run.graceTimer = null;
+            run.lastStatusText = `${authedAgent.name}: đã kết nối lại, tiếp tục nhận tiến trình...`;
+            emitRemoteRunEvent(run, 'agent_reconnected', {
+              agentId,
+              agentName: authedAgent.name,
+              message: `PC Agent "${authedAgent.name}" đã kết nối lại — đang đồng bộ tiếp tiến trình AGY.`,
+            });
+          }
+        }
+
+        if (Array.isArray(msg.activeRuns)) {
+          for (const pcRun of msg.activeRuns) {
+            if (!pcRun || !pcRun.runId || pcRun.finished) continue;
+            if (remoteRuns.has(pcRun.runId)) continue;
+            // Re-hydrate active run (e.g. after server restart while AGY kept running on PC!)
+            const rehydrated = {
+              runId: String(pcRun.runId),
+              agentId,
+              prompt: String(pcRun.prompt || 'Đang chạy trên PC...'),
+              conversationId: pcRun.conversationId || null,
+              cwd: String(pcRun.cwd || authedAgent.defaultCwd || ''),
+              model: String(pcRun.model || ''),
+              startedAt: pcRun.startedAt || new Date().toISOString(),
+              lastStatusText: `${authedAgent.name}: đang chạy AGY (đã tự nối lại)...`,
+              aborted: false,
+              finished: false,
+              seq: 0,
+              lastPcSeq: 0,
+              graceTimer: null,
+              events: [],
+              subscribers: new Set(),
+            };
+            remoteRuns.set(rehydrated.runId, rehydrated);
+            emitRemoteRunEvent(rehydrated, 'run_started', {
+              runId: rehydrated.runId,
+              agentId,
+              conversationId: rehydrated.conversationId,
+              prompt: rehydrated.prompt,
+              model: rehydrated.model,
+              cwd: rehydrated.cwd,
+              startedAt: rehydrated.startedAt,
+            });
+            activeRunSeqs[rehydrated.runId] = 0;
+          }
+        }
+
         safeSend(ws, {
           type: 'welcome',
           agentId,
@@ -567,6 +638,7 @@ function attachWebSocketServer(httpServer) {
           keyName: keyRec.name,
           ownerUsername: keyRec.ownerUsername,
           serverTime: new Date().toISOString(),
+          activeRunSeqs,
         });
 
         recordEvent({
@@ -576,7 +648,7 @@ function attachWebSocketServer(httpServer) {
           ownerUserId: authedAgent.ownerUserId,
           ownerUsername: authedAgent.ownerUsername,
           action: 'connected',
-          message: `PC Agent "${authedAgent.name}" (${authedAgent.platform}/${authedAgent.hostname}) đã kết nối từ ${remoteIp}`,
+          message: `PC Agent "${authedAgent.name}" (${authedAgent.platform}/${authedAgent.hostname}) đã kết nối từ ${remoteIp}${Object.keys(activeRunSeqs).length ? ` (đồng bộ ${Object.keys(activeRunSeqs).length} phiên đang chạy)` : ''}`,
         });
         return;
       }
@@ -588,30 +660,46 @@ function attachWebSocketServer(httpServer) {
       clearTimeout(handshakeTimer);
       if (!authedAgent) return;
 
-      // Only remove if this socket is still the active socket for this agentId
-      if (connectedAgents.get(authedAgent.agentId)?.ws === ws) {
+      const isCurrentSocket = connectedAgents.get(authedAgent.agentId)?.ws === ws;
+      if (isCurrentSocket) {
         connectedAgents.delete(authedAgent.agentId);
       }
 
-      // Reject all in-flight RPCs
+      // Reject in-flight synchronous RPCs on this dropped socket
       for (const pending of authedAgent.pendingRpcs.values()) {
-        const err = new Error(`PC Agent "${authedAgent.name}" đã ngắt kết nối.`);
+        const err = new Error(`PC Agent "${authedAgent.name}" tạm ngắt kết nối.`);
         err.statusCode = 503;
         pending.reject(err);
       }
       authedAgent.pendingRpcs.clear();
 
-      // Fail any active remote runs bound to this disconnected socket
-      for (const run of remoteRuns.values()) {
-        if (run.agentId === authedAgent.agentId) {
-          emitRemoteRunEvent(run, 'error', { error: `PC Agent "${authedAgent.name}" bị ngắt kết nối giữa chừng.` });
-          finalizeRemoteRun(run, {
-            runId: run.runId,
-            conversationId: run.conversationId,
-            exitCode: 1,
-            aborted: false,
-            stderr: 'Agent disconnected',
+      // IMPORTANT: Only put active remote runs into reconnect grace period (DO NOT kill/fail them!).
+      // AGY continues running undisturbed on the PC and will replay all missed events on auto-reconnect.
+      if (isCurrentSocket) {
+        for (const run of remoteRuns.values()) {
+          if (run.agentId !== authedAgent.agentId || run.finished) continue;
+          run.lastStatusText = `PC "${authedAgent.name}" tạm mất kết nối — đang chờ tự nối lại (AGY vẫn chạy)...`;
+          emitRemoteRunEvent(run, 'agent_reconnecting', {
+            agentId: authedAgent.agentId,
+            agentName: authedAgent.name,
+            message: `PC Agent "${authedAgent.name}" tạm mất kết nối, đang tự nối lại — AGY vẫn tiếp tục chạy trên PC.`,
           });
+          if (run.graceTimer) clearTimeout(run.graceTimer);
+          run.graceTimer = setTimeout(() => {
+            if (!run.finished && !connectedAgents.has(authedAgent.agentId)) {
+              emitRemoteRunEvent(run, 'error', {
+                error: `PC Agent "${authedAgent.name}" không kết nối lại sau ${Math.round(DISCONNECT_GRACE_MS / 60000)} phút.`,
+              });
+              finalizeRemoteRun(run, {
+                runId: run.runId,
+                conversationId: run.conversationId,
+                exitCode: 1,
+                aborted: false,
+                stderr: 'Agent reconnect grace timeout',
+              });
+            }
+          }, DISCONNECT_GRACE_MS);
+          run.graceTimer.unref?.();
         }
       }
 
@@ -622,7 +710,7 @@ function attachWebSocketServer(httpServer) {
         ownerUserId: authedAgent.ownerUserId,
         ownerUsername: authedAgent.ownerUsername,
         action: 'disconnected',
-        message: `PC Agent "${authedAgent.name}" đã ngắt kết nối (code ${code})`,
+        message: `PC Agent "${authedAgent.name}" tạm ngắt kết nối (code ${code}) — chờ tự động kết nối lại`,
       });
     });
 

@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 import platform
+import random
 import socket
 import ssl
 import threading
@@ -81,15 +82,22 @@ class AgentWebSocketClient:
         except Exception:
             pass
 
-    def _push_run_event_threadsafe(self, run_id: str, event_name: str, payload: Dict[str, Any]) -> None:
-        if not self._loop or not self._ws:
-            return
-        frame = {"type": "run_event", "runId": run_id, "event": event_name, "payload": payload}
-        asyncio.run_coroutine_threadsafe(self._safe_send(frame), self._loop)
-        # Reflect busy/online state on systray
+    def _push_run_event_threadsafe(self, run_id: str, seq: int, event_name: str, payload: Dict[str, Any]) -> None:
+        # Update tray status regardless of WS state (agy runs independently of network!)
+        busy = self.runtime.active_run_count() > 0
         if self.status in ("online", "busy"):
-            busy = self.runtime.active_run_count() > 0
-            self._set_status("busy" if busy else "online", "Đang thực thi AGY..." if busy else f"Online ({self.owner_username or ''})")
+            self._set_status(
+                "busy" if busy else "online",
+                "Đang thực thi AGY..." if busy else f"Online ({self.owner_username or ''})",
+            )
+        if not self._loop or not self._ws:
+            # Event is safely buffered in runtime.events and will auto-replay upon reconnect!
+            return
+        frame = {"type": "run_event", "runId": run_id, "seq": seq, "event": event_name, "payload": payload}
+        try:
+            asyncio.run_coroutine_threadsafe(self._safe_send(frame), self._loop)
+        except Exception:
+            pass
 
     async def _safe_send(self, obj: Dict[str, Any]) -> None:
         ws = self._ws
@@ -132,15 +140,18 @@ class AgentWebSocketClient:
                     server_url,
                     ssl=ssl_ctx,
                     max_size=16 * 1024 * 1024,
-                    ping_interval=20,
+                    open_timeout=15,
+                    ping_interval=15,
                     ping_timeout=20,
+                    close_timeout=5,
                 ) as ws:
                     self._ws = ws
                     await self._handle_session(ws, cfg)
                     backoff = 2
             except Exception as e:
-                self.events.log("warn", "ws_disconnect", f"Mất kết nối ({e}). Thử lại sau {backoff}s...")
-                self._set_status("offline", f"Mất kết nối — thử lại sau {backoff}s")
+                busy_note = " (AGY vẫn đang chạy nền trên máy)" if self.runtime.active_run_count() > 0 else ""
+                self.events.log("warn", "ws_disconnect", f"Mất kết nối ({e}){busy_note}. Tự kết nối lại sau {backoff}s...")
+                self._set_status("offline", f"Đang tự nối lại sau {backoff}s{busy_note}")
             finally:
                 self._ws = None
 
@@ -148,13 +159,15 @@ class AgentWebSocketClient:
                 break
 
             self._reconnect_event.clear()
+            delay = float(backoff) + random.uniform(0.0, 0.8)
             try:
-                await asyncio.wait_for(self._reconnect_event.wait(), timeout=float(backoff))
+                await asyncio.wait_for(self._reconnect_event.wait(), timeout=delay)
                 backoff = 2
             except asyncio.TimeoutError:
                 backoff = min(backoff * 2, 30)
 
     async def _handle_session(self, ws: Any, cfg: Dict[str, Any]) -> None:
+        runs_snapshot = self.runtime.get_runs_for_reconnect()
         hello = {
             "type": "hello",
             "agentKey": cfg.get("agent_key"),
@@ -166,6 +179,18 @@ class AgentWebSocketClient:
             "user": os.environ.get("USER") or os.environ.get("USERNAME") or "user",
             "defaultCwd": cfg.get("default_cwd") or "",
             "agyVersion": await asyncio.to_thread(self.runtime.get_agy_version),
+            "activeRuns": [
+                {
+                    "runId": r["runId"],
+                    "conversationId": r.get("conversationId"),
+                    "prompt": r.get("prompt", ""),
+                    "cwd": r.get("cwd", ""),
+                    "model": r.get("model", ""),
+                    "startedAt": r.get("startedAt"),
+                    "finished": r.get("finished", False),
+                }
+                for r in runs_snapshot
+            ],
         }
         await ws.send(json.dumps(hello, ensure_ascii=False))
 
@@ -187,7 +212,35 @@ class AgentWebSocketClient:
             "connected",
             f"Đã kết nối thành công tới Web Portal (Agent: {self.agent_id}, User: {self.owner_username})",
         )
-        self._set_status("online", f"Online ({self.owner_username})")
+        busy = self.runtime.active_run_count() > 0
+        self._set_status(
+            "busy" if busy else "online",
+            "Đang thực thi AGY..." if busy else f"Online ({self.owner_username})",
+        )
+
+        # Seamless replay of any events buffered while offline (or after server restart!)
+        server_run_seqs = first.get("activeRunSeqs") or {}
+        replayed_count = 0
+        for r in self.runtime.get_runs_for_reconnect():
+            rid = r["runId"]
+            last_acked = int(server_run_seqs.get(rid, 0) or 0)
+            # Replay if run is still active OR server already knew about it (meaning it finished while offline!)
+            if (not r["finished"]) or (rid in server_run_seqs):
+                for ev in r.get("events", []):
+                    ev_seq = int(ev.get("seq", 0))
+                    if ev_seq > last_acked:
+                        await self._safe_send(
+                            {
+                                "type": "run_event",
+                                "runId": rid,
+                                "seq": ev_seq,
+                                "event": ev["event"],
+                                "payload": ev["payload"],
+                            }
+                        )
+                        replayed_count += 1
+        if replayed_count > 0:
+            self.events.log("info", "replay", f"Đã đồng bộ lại {replayed_count} sự kiện AGY phát sinh khi mất kết nối.")
 
         hb_task = asyncio.create_task(self._heartbeat_loop(ws))
         try:

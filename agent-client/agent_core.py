@@ -262,11 +262,54 @@ class AgentRuntime:
         self.events = events
         self._lock = threading.Lock()
         self._active_runs: Dict[str, Dict[str, Any]] = {}
+        # Keep recently completed runs for 15 min so if network was down when agy finished,
+        # all buffered events (including result & done) are flushed on reconnect!
+        self._recent_runs: Dict[str, Dict[str, Any]] = {}
         self._models_cache: Dict[str, Any] = {"data": None, "expires": 0.0}
-        self._run_event_sink: Optional[Callable[[str, str, Dict[str, Any]], None]] = None
+        self._run_event_sink: Optional[Callable[[str, int, str, Dict[str, Any]], None]] = None
 
-    def set_run_event_sink(self, sink: Callable[[str, str, Dict[str, Any]], None]) -> None:
+    def set_run_event_sink(self, sink: Callable[[str, int, str, Dict[str, Any]], None]) -> None:
         self._run_event_sink = sink
+
+    def _record_and_emit_run_event(self, run_info: Dict[str, Any], event_name: str, payload: Dict[str, Any]) -> None:
+        with self._lock:
+            run_info["seq"] = int(run_info.get("seq", 0)) + 1
+            seq = run_info["seq"]
+            events_buf = run_info["events"]
+            if len(events_buf) < 8000 or event_name in ("result", "done", "error"):
+                events_buf.append({"seq": seq, "event": event_name, "payload": payload})
+            sink = self._run_event_sink
+        if sink:
+            try:
+                sink(run_info["runId"], seq, event_name, payload)
+            except Exception:
+                # Never let a transport/WS error interrupt the running agy process!
+                pass
+
+    def get_runs_for_reconnect(self) -> List[Dict[str, Any]]:
+        """Return active + recently completed runs (with buffered events) for seamless replay after WS reconnect."""
+        now = time.time()
+        out: List[Dict[str, Any]] = []
+        with self._lock:
+            # Prune old completed runs (> 15 minutes)
+            expired = [rid for rid, r in self._recent_runs.items() if now - r.get("finishedAtEpoch", now) > 900]
+            for rid in expired:
+                self._recent_runs.pop(rid, None)
+
+            for r in list(self._active_runs.values()) + list(self._recent_runs.values()):
+                out.append(
+                    {
+                        "runId": r["runId"],
+                        "conversationId": r.get("conversationId"),
+                        "prompt": r.get("prompt", ""),
+                        "cwd": r.get("cwd", ""),
+                        "model": r.get("model", ""),
+                        "startedAt": r.get("startedAt"),
+                        "finished": bool(r.get("finished", False)),
+                        "events": list(r.get("events", [])),
+                    }
+                )
+        return out
 
     def update_config(self, new_cfg: Dict[str, Any]) -> None:
         self.config = new_cfg
@@ -718,6 +761,9 @@ class AgentRuntime:
             "startedAt": iso_now(),
             "baseTranscriptLines": base_lines,
             "aborted": False,
+            "finished": False,
+            "seq": 0,
+            "events": [],
         }
         with self._lock:
             self._active_runs[run_id] = run_info
@@ -733,8 +779,8 @@ class AgentRuntime:
                 for line in proc.stderr:
                     clean = strip_ansi(line)
                     stderr_chunks.append(clean)
-                    if clean.strip() and self._run_event_sink:
-                        self._run_event_sink(run_id, "stderr", {"text": clean})
+                    if clean.strip():
+                        self._record_and_emit_run_event(run_info, "stderr", {"text": clean})
 
             t_err = threading.Thread(target=read_stderr, daemon=True)
             t_err.start()
@@ -748,8 +794,7 @@ class AgentRuntime:
                         try:
                             parsed = json.loads(line)
                         except Exception:
-                            if self._run_event_sink:
-                                self._run_event_sink(run_id, "log", {"line": line})
+                            self._record_and_emit_run_event(run_info, "log", {"line": line})
                             continue
 
                         cid = (
@@ -760,33 +805,30 @@ class AgentRuntime:
                         if cid and not run_info["conversationId"]:
                             run_info["conversationId"] = cid
 
-                        if self._run_event_sink:
-                            self._run_event_sink(run_id, parsed.get("event") or "agy_event", parsed)
+                        self._record_and_emit_run_event(run_info, parsed.get("event") or "agy_event", parsed)
             except Exception as e:
-                if self._run_event_sink:
-                    self._run_event_sink(run_id, "error", {"error": str(e)})
+                self._record_and_emit_run_event(run_info, "error", {"error": str(e)})
             finally:
                 exit_code = proc.wait()
                 t_err.join(timeout=2)
+                done_payload = {
+                    "runId": run_id,
+                    "conversationId": run_info["conversationId"],
+                    "exitCode": exit_code,
+                    "aborted": run_info["aborted"],
+                    "stderr": "".join(stderr_chunks)[-2000:],
+                }
                 with self._lock:
+                    run_info["finished"] = True
+                    run_info["finishedAtEpoch"] = time.time()
                     self._active_runs.pop(run_id, None)
+                    self._recent_runs[run_id] = run_info
                 self.events.log(
                     "info" if exit_code == 0 else "warn",
                     "chat_done",
                     f"AGY hoàn tất (exit {exit_code}{', đã dừng' if run_info['aborted'] else ''})",
                 )
-                if self._run_event_sink:
-                    self._run_event_sink(
-                        run_id,
-                        "done",
-                        {
-                            "runId": run_id,
-                            "conversationId": run_info["conversationId"],
-                            "exitCode": exit_code,
-                            "aborted": run_info["aborted"],
-                            "stderr": "".join(stderr_chunks)[-2000:],
-                        },
-                    )
+                self._record_and_emit_run_event(run_info, "done", done_payload)
 
         threading.Thread(target=pump, daemon=True).start()
         return {"runId": run_id, "conversationId": conv_id or None, "startedAt": run_info["startedAt"]}
