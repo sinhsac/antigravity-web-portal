@@ -23,7 +23,7 @@ jobs:
           - os: windows-latest
             label: windows-x64
             artifact: MyAI-Agent-windows-x64.exe
-          - os: macos-14
+          - os: macos-latest
             label: macos-arm64
             artifact: MyAI-Agent-macos-arm64.zip
           - os: ubuntu-latest
