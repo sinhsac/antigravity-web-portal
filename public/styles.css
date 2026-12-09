@@ -2006,15 +2006,14 @@ body.keyboard-open .composer-wrap {
   /* Always show subtle pin/delete icons on touch devices (no hover required) */
   .conv-item-actions { display: inline-flex; }
 
-  /* Translucent iOS Glass Topbar with 3 clean touch zones */
+  /* Clean iOS Topbar (IMPORTANT: no backdrop-filter/transform/z-index here so #topbar-controls fixed sheet stays above backdrop!) */
   .topbar {
-    background: var(--topbar-glass);
-    -webkit-backdrop-filter: saturate(180%) blur(18px);
-    backdrop-filter: saturate(180%) blur(18px);
+    background: var(--bg-elevated);
     padding: 7px calc(12px + env(safe-area-inset-right)) 7px calc(12px + env(safe-area-inset-left));
     padding-top: calc(7px + env(safe-area-inset-top));
     gap: 8px;
     border-bottom: 1px solid var(--border);
+    box-shadow: none;
   }
   .topbar-left { gap: 8px; }
   .conv-title-col { gap: 1px; }
