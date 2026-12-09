@@ -21,7 +21,7 @@ A self-hosted, mobile-first web chat and remote machine control portal for **Ant
 - **Remote PC Agents over WebSocket (`/agent/ws`)**
   - Connect any home or office PC (Windows, macOS, or Linux) running `agy` to your central web portal over outbound TLS WebSocket — **no port forwarding or public IP required**.
   - Switch between the central `Local Server` and any connected remote PC directly from the web UI; chat history, workspaces, models, Quick Shell, and File Browser automatically route to the selected machine.
-  - **Standalone Cross-Platform Client (`agent-client/`)**: prebuilt native binaries (**Windows `.exe`**, **macOS `.app`**, **Linux binary**) via GitHub Releases — runs silently in the **System Tray / Menu Bar** with a dynamic status icon, built-in local dashboard (`http://127.0.0.1:43120`), rotating Event Logs (`~/.myai-agent/events.log`), and automatic `--headless` mode for Linux servers.
+  - **Standalone Cross-Platform Client (`agent-client/`)**: prebuilt native binaries (**Windows `.exe`**, **macOS `.app`**, **Linux binary**) via GitHub Releases — runs silently in the **System Tray / Menu Bar** with one-click **Start with OS** autostart (Windows Registry, macOS LaunchAgent, Linux Desktop/systemd), dynamic status icon, built-in local dashboard (`http://127.0.0.1:43120`), rotating Event Logs (`~/.myai-agent/events.log`), and automatic `--headless` mode for Linux servers.
 - **Background Execution & Live Stream Re-Attach**
   - Agent turns run detached on both the local server and remote PCs — locking your phone, closing Safari, or switching chats will **not** cancel an active run.
   - Re-opening `/c/<session-id>` automatically re-attaches (`/api/chat/attach`) and replays buffered progress live.
@@ -214,7 +214,8 @@ antigravity-web-portal/
 │   ├── icon.svg                   # App icon
 │   └── robots.txt                 # Disallow search engine indexing
 └── agent-client/                  # Cross-platform PC Agent Client (Win/Mac/Linux)
-    ├── tray_app.py                # System Tray / Menu Bar app + headless fallback
+    ├── tray_app.py                # System Tray / Menu Bar app + Start-with-OS menu & headless fallback
+    ├── autostart.py               # Cross-platform OS autostart (Win Registry, macOS LaunchAgent, Linux)
     ├── local_ui.py                # Local dashboard (127.0.0.1:43120) & live Event Logs
     ├── ws_client.py               # Resilient WebSocket client & RPC dispatcher
     ├── agent_core.py              # Cross-platform AGY runner, history, shell & rotating logs

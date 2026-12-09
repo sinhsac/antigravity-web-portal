@@ -17,6 +17,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
+import autostart
 from agent_core import (
     EVENT_LOG_FILE,
     IS_MAC,
@@ -91,6 +92,8 @@ def main() -> None:
     parser.add_argument("--ui-port", type=int, help="Local Event Log & Config UI port (default 43120)")
     parser.add_argument("--headless", action="store_true", help="Run without system tray icon (for headless servers)")
     parser.add_argument("--open-ui", action="store_true", help="Open local dashboard in browser on startup")
+    parser.add_argument("--enable-autostart", action="store_true", help="Enable starting automatically with OS")
+    parser.add_argument("--disable-autostart", action="store_true", help="Disable starting automatically with OS")
     args = parser.parse_args()
 
     cfg = load_config()
@@ -121,6 +124,13 @@ def main() -> None:
 
     events = EventLogger()
     events.log("info", "startup", f"Khởi chạy MyAI PC Agent ({cfg.get('agent_name')})")
+
+    if args.enable_autostart:
+        st = autostart.set_enabled(True)
+        events.log("info", "autostart", f"Đã bật khởi động cùng OS ({st.get('method')})")
+    elif args.disable_autostart:
+        st = autostart.set_enabled(False)
+        events.log("info", "autostart", f"Đã tắt khởi động cùng OS ({st.get('method')})")
 
     runtime = AgentRuntime(cfg, events)
     ui_port = int(cfg.get("ui_port") or 43120)
@@ -166,6 +176,19 @@ def main() -> None:
         def on_open_log(_icon: Any, _item: Any) -> None:
             open_path_native(EVENT_LOG_FILE)
 
+        def on_toggle_autostart(icon: Any, _item: Any) -> None:
+            try:
+                next_state = not autostart.is_enabled()
+                st = autostart.set_enabled(next_state)
+                events.log(
+                    "info",
+                    "autostart",
+                    f"{'Đã bật' if st.get('enabled') else 'Đã tắt'} tự khởi động cùng hệ điều hành ({st.get('method')})",
+                )
+                icon.update_menu()
+            except Exception as e:
+                events.log("error", "autostart", f"Lỗi cấu hình khởi động cùng OS: {e}")
+
         def on_quit(icon: Any, _item: Any) -> None:
             events.log("info", "shutdown", "Đang thoát MyAI PC Agent...")
             ws_client.stop()
@@ -177,6 +200,11 @@ def main() -> None:
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("📋 Mở Dashboard & Event Logs", on_open_dashboard, default=True),
             pystray.MenuItem("🌐 Mở Web Portal", on_open_portal),
+            pystray.MenuItem(
+                "🚀 Khởi động cùng hệ điều hành",
+                on_toggle_autostart,
+                checked=lambda _item: autostart.is_enabled(),
+            ),
             pystray.MenuItem("↻ Kết nối lại ngay", on_reconnect),
             pystray.MenuItem("📄 Mở file events.log", on_open_log),
             pystray.Menu.SEPARATOR,

@@ -12,6 +12,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict
 
+import autostart
 from agent_core import (
     EVENT_LOG_FILE,
     AgentRuntime,
@@ -78,6 +79,7 @@ HTML_PAGE = """<!DOCTYPE html>
     </div>
     <div class="row">
       <span id="status-pill" class="pill st-connecting">● Đang kiểm tra...</span>
+      <button id="autostart-btn" class="btn btn-secondary" onclick="toggleAutostart()" title="Tự khởi động cùng Windows / macOS / Linux">🚀 Start cùng OS: ...</button>
       <button class="btn btn-secondary" onclick="reconnect()">↻ Kết nối lại</button>
       <a class="btn btn-primary" id="open-portal-link" href="https://myai.hotrogiaiphapso.info" target="_blank" style="text-decoration:none;">Mở Web Portal ↗</a>
     </div>
@@ -124,7 +126,24 @@ HTML_PAGE = """<!DOCTYPE html>
 
 <script>
 let cfgLoaded = false;
+let autostartEnabled = false;
 function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+async function toggleAutostart(){
+  const btn = document.getElementById('autostart-btn');
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/autostart', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ enabled: !autostartEnabled })
+    });
+    const d = await r.json();
+    if (!r.ok) alert(d.error || 'Lỗi bật/tắt tự khởi động');
+  } finally {
+    btn.disabled = false;
+    refreshAll();
+  }
+}
 async function refreshAll(){
   try {
     const r = await fetch('/api/status');
@@ -132,6 +151,14 @@ async function refreshAll(){
     const pill = document.getElementById('status-pill');
     pill.className = 'pill st-' + (d.status || 'offline');
     pill.textContent = '● ' + (d.statusDetail || d.status);
+    if (d.autostart) {
+      autostartEnabled = Boolean(d.autostart.enabled);
+      const abtn = document.getElementById('autostart-btn');
+      abtn.textContent = autostartEnabled ? '🚀 Start cùng OS: BẬT' : '🚀 Start cùng OS: TẮT';
+      abtn.style.borderColor = autostartEnabled ? '#16a34a' : '#cbd5e1';
+      abtn.style.color = autostartEnabled ? '#15803d' : '';
+      abtn.title = d.autostart.method || '';
+    }
     document.getElementById('sub-info').textContent = (d.agentId || 'Chưa ghép nối') + ' • Active runs: ' + (d.activeRuns || 0);
     document.getElementById('log-file-path').textContent = 'File log: ' + (d.logFile || '');
     if (d.config && d.config.portal_url) {
@@ -265,6 +292,7 @@ def start_local_ui_server(
                         "ownerUsername": ws_client.owner_username,
                         "activeRuns": runtime.active_run_count(),
                         "logFile": str(EVENT_LOG_FILE),
+                        "autostart": autostart.get_status(),
                         "config": runtime.config,
                         "events": events.get_recent(120),
                     }
@@ -278,6 +306,22 @@ def start_local_ui_server(
             if self.path == "/api/reconnect":
                 ws_client.request_reconnect()
                 self._send_json({"ok": True})
+                return
+
+            if self.path == "/api/autostart":
+                body = self._read_json()
+                enable = bool(body.get("enabled"))
+                try:
+                    st = autostart.set_enabled(enable)
+                    events.log(
+                        "info",
+                        "autostart",
+                        f"{'Đã bật' if st.get('enabled') else 'Đã tắt'} tự khởi động cùng OS ({st.get('method')})",
+                    )
+                    self._send_json({"ok": True, "autostart": st})
+                except Exception as e:
+                    events.log("error", "autostart", str(e))
+                    self._send_json({"error": str(e)}, code=400)
                 return
 
             if self.path == "/api/config":

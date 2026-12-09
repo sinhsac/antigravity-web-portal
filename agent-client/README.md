@@ -10,6 +10,12 @@ Tải bản build sẵn mới nhất tại **[GitHub Releases](https://github.co
 - **macOS (Apple Silicon)**: `MyAI-Agent-macos-arm64.zip` — giải nén ra `MyAI-Agent.app`, kéo vào `Applications` và mở (chạy gọn trên thanh Menu Bar).
 - **Linux (x64)**: `MyAI-Agent-linux-x64.tar.gz` — giải nén chạy `./MyAI-Agent` (có System Tray trên desktop hoặc tự động `--headless` trên server).
 
+## Khởi động cùng hệ điều hành (Start with OS)
+Tích hợp sẵn ngay trong file `.exe` / `.app` / Linux binary (không cần quyền Admin/root):
+- Bấm chuột phải vào biểu tượng **AGY** ở System Tray / Menu Bar → tích chọn **🚀 Khởi động cùng hệ điều hành**, hoặc
+- Bấm nút **🚀 Start cùng OS** trên Dashboard cục bộ `http://127.0.0.1:43120` (hoặc chạy kèm cờ `--enable-autostart` / `--disable-autostart`).
+- Cơ chế gốc theo từng HĐH: Windows Registry (`HKCU\...\Run`), macOS `LaunchAgent` (`~/Library/LaunchAgents`), Linux XDG Autostart / `systemd --user`.
+
 Sau khi mở, biểu tượng **AGY** hiện ở khay hệ thống và tự mở Dashboard cục bộ `http://127.0.0.1:43120` để:
 1. **Đăng nhập trực tiếp bằng tài khoản `hotrogiaiphapso.info`** (tự sinh & lưu Agent Key `agyk_...` riêng cho PC, không lưu mật khẩu), hoặc
 2. **Dán Agent Key** tạo từ mục **🤖 Keys** trên Web Portal.
