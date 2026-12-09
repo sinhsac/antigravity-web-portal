@@ -2,20 +2,25 @@
 
 Bộ client đa nền tảng giúp kết nối máy tính cá nhân (PC ở nhà, laptop Windows/Mac/Linux đã cài `agy`) lên Web Portal **MyAI** qua WebSocket bảo mật (`wss://.../agent/ws`), không cần mở port / NAT.
 
-## Tính năng
-- **Đa nền tảng**: Windows, macOS, Linux (có cả chế độ `--headless` cho máy Linux không màn hình).
-- **Chạy ngầm + System Tray**: biểu tượng khay hệ thống đổi màu theo trạng thái (🟢 Online, 🔵 Đang chạy AGY, 🟡 Đang kết nối, 🔴 Offline).
-- **Dashboard cục bộ & Event Logs (`http://127.0.0.1:43120`)**: xem trực tiếp mọi sự kiện kết nối / thực thi + tự động lưu file log xoay vòng tại `~/.myai-agent/events.log`.
-- **Xác thực linh hoạt qua `hotrogiaiphapso.info`**:
-  1. **Đăng nhập trực tiếp 1 lần** bằng tài khoản `hotrogiaiphapso.info` ngay trên Dashboard cục bộ → tự động tạo & lưu **Agent Key (`agyk_...`)** riêng cho máy (không lưu mật khẩu trên PC).
-  2. Hoặc tạo **Agent Key** trong mục **🤖 Keys** trên Web Portal rồi dán vào PC Client (có thể thu hồi bất kỳ lúc nào).
+## Tải file chạy trực tiếp (không cần cài Python)
 
-## Cài đặt nhanh
+Tải bản build sẵn mới nhất tại **[GitHub Releases](https://github.com/sinhsac/antigravity-web-portal/releases/latest)**:
 
-### Windows (chạy ngầm không hiện cửa sổ đen + tự khởi chạy cùng Windows)
+- **Windows (x64)**: `MyAI-Agent-windows-x64.exe` — nhấp đúp chạy thẳng, tự ẩn vào System Tray (không hiện cửa sổ console).
+- **macOS (Apple Silicon)**: `MyAI-Agent-macos-arm64.zip` — giải nén ra `MyAI-Agent.app`, kéo vào `Applications` và mở (chạy gọn trên thanh Menu Bar).
+- **Linux (x64)**: `MyAI-Agent-linux-x64.tar.gz` — giải nén chạy `./MyAI-Agent` (có System Tray trên desktop hoặc tự động `--headless` trên server).
+
+Sau khi mở, biểu tượng **AGY** hiện ở khay hệ thống và tự mở Dashboard cục bộ `http://127.0.0.1:43120` để:
+1. **Đăng nhập trực tiếp bằng tài khoản `hotrogiaiphapso.info`** (tự sinh & lưu Agent Key `agyk_...` riêng cho PC, không lưu mật khẩu), hoặc
+2. **Dán Agent Key** tạo từ mục **🤖 Keys** trên Web Portal.
+
+---
+
+## Cài từ mã nguồn & tự khởi chạy cùng hệ điều hành
+
+### Windows (chạy ngầm + tự khởi chạy cùng Windows)
 1. Cài Python 3.10+ và `agy` CLI.
 2. Nhấp đúp chạy `install-windows.bat`.
-3. Biểu tượng **AGY** xuất hiện ở System Tray → bấm chuột phải chọn **Mở Dashboard & Event Logs** (hoặc mở `http://127.0.0.1:43120`) để ghép nối.
 
 ### macOS (Menu Bar + LaunchAgent)
 ```bash
@@ -29,15 +34,13 @@ chmod +x install-linux.sh
 ./install-linux.sh
 ```
 
-### Chạy thủ công / truyền tham số trực tiếp
+### Tự build file `.exe` / `.app` / Linux binary cục bộ
 ```bash
-pip install -r requirements.txt
-python3 tray_app.py --server wss://myai.hotrogiaiphapso.info/agent/ws --key agyk_YOUR_KEY --name "PC Nha"
-```
-
-### Đóng gói thành file thực thi độc lập (`.exe` / `.app` / binary)
-```bash
-pip install pyinstaller
+pip install -r requirements.txt pyinstaller
 python3 build-binary.py
 ```
-File build xong nằm trong `dist/MyAI-Agent(.exe)`.
+File thực thi tạo ra nằm trong thư mục `dist/`.
+
+## Event Logs
+- Xem trực tiếp trên Dashboard cục bộ (`http://127.0.0.1:43120`) hoặc ngay trên Web Portal (**🤖 Keys → Event Logs**).
+- File log xoay vòng lưu tại `~/.myai-agent/events.log`.

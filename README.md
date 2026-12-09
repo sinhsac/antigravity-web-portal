@@ -1,35 +1,38 @@
-# Antigravity Web Portal (`agy` Web UI)
+# Antigravity Web Portal (`agy` Web UI & Remote PC Agents)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Express](https://img.shields.io/badge/Express-4.21-000000?logo=express&logoColor=white)](https://expressjs.com/)
 [![PM2 Ready](https://img.shields.io/badge/PM2-Ready-2B037A?logo=pm2&logoColor=white)](https://pm2.keymetrics.io/)
+[![Release Binaries](https://img.shields.io/github/v/release/sinhsac/antigravity-web-portal?label=PC%20Agent%20Download&color=2563eb)](https://github.com/sinhsac/antigravity-web-portal/releases/latest)
 
-A self-hosted, mobile-first web chat and remote server control portal for **Antigravity CLI (`agy`)** — featuring real-time SSE streaming, background agent runs with live stream re-attach, quick shell execution, workspace file browser, system & quota monitoring, and admin-only JWT authentication powered by **[php-mongo-jwt-api](https://github.com/sinhsac/php-mongo-jwt-api)**.
+A self-hosted, mobile-first web chat and remote machine control portal for **Antigravity CLI (`agy`)** — featuring real-time SSE streaming, background runs with live re-attach, **multi-machine Remote PC Agents (Windows `.exe`, macOS `.app`, Linux binary)** with System Tray & Event Logs over WebSocket, quick shell execution, workspace file browser, and JWT authentication powered by **[php-mongo-jwt-api](https://github.com/sinhsac/php-mongo-jwt-api)**.
 
 ---
 
 ## Key Features
 
-- **Real-Time Streaming Chat with Antigravity CLI (`agy`)**
+- **Real-Time Streaming Chat with Rich AGY Cards**
   - Streams Markdown responses with syntax-highlighted code blocks and one-click copy.
-  - Renders live **Thinking** blocks and **Tool Calls** (`run_command`, `read_file`, `edit_file`, `write_file`, etc.) as the agent works.
-  - Switch **Model** (`agy models`), **Mode** (`Full Auto`, `Auto`, `Accept Edits`, `Plan`), **Effort**, and **Workspace (`CWD`)** on the fly, or abort any turn immediately with **Stop**.
+  - **Command Execution Cards (`run_command`)**: displays an always-visible `$ <command>` preview, exit code badge, duration, and expandable stdout/stderr.
+  - **Live Step Checklists (`update_steps`)**: renders an interactive progress bar and status checklist (`done`, `in_progress`, `pending`, `failed`, `skipped`) updated in place.
+  - **Compact File/Folder Badges (`read_file`, `edit_file`, `write_file`, `list_dir`, `grep_search`)**: highlights filename, directory path, line range, and red/green inline diff previews on click.
+  - Switch **Machine (Agent)**, **Model** (`agy models`), **Mode** (`Full Auto`, `Auto`, `Accept Edits`, `Plan`), **Effort**, and **Workspace (`CWD`)** on the fly.
+- **Remote PC Agents over WebSocket (`/agent/ws`)**
+  - Connect any home or office PC (Windows, macOS, or Linux) running `agy` to your central web portal over outbound TLS WebSocket — **no port forwarding or public IP required**.
+  - Switch between the central `Local Server` and any connected remote PC directly from the web UI; chat history, workspaces, models, Quick Shell, and File Browser automatically route to the selected machine.
+  - **Standalone Cross-Platform Client (`agent-client/`)**: prebuilt native binaries (**Windows `.exe`**, **macOS `.app`**, **Linux binary**) via GitHub Releases — runs silently in the **System Tray / Menu Bar** with a dynamic status icon, built-in local dashboard (`http://127.0.0.1:43120`), rotating Event Logs (`~/.myai-agent/events.log`), and automatic `--headless` mode for Linux servers.
 - **Background Execution & Live Stream Re-Attach**
-  - Agent turns execute independently on the server — locking your phone, closing the browser tab, or switching conversations will **not** cancel an active run.
-  - Re-opening an active conversation automatically re-attaches to the live stream (`/api/chat/attach`) so you never lose output.
-- **Unified Conversation History & Optional Cloud Sync**
-  - Automatically discovers and resumes local `agy` sessions (`--conversation`) created from either the web portal or SSH/CLI.
-  - Pin, rename, search, delete conversations, inspect generated artifacts, and optionally sync metadata to MongoDB via [php-mongo-jwt-api](https://github.com/sinhsac/php-mongo-jwt-api).
-- **Direct Server Control**
-  - **Quick Terminal (`>_ Shell`)**: run shell commands directly from the terminal drawer or inline with `/sh <command>`.
-  - **Workspace File Browser**: browse directories, preview source files, and switch active `CWD` with a single tap.
-  - **System & Quota Panel**: live CPU/RAM/Disk metrics, PM2 process overview, `agy usage` quota tracking, and upstream auth service health.
-- **Hardened Admin-Only Security**
-  - Authenticates against an external JWT API (`/login`, `/me`, `/logout`) and strictly enforces `role === 'admin'` in code ([`src/auth.js`](src/auth.js)); non-admin or disabled accounts receive `403` and have their token revoked immediately.
-  - Protected with `helmet` CSP headers, strict login rate limiting (`express-rate-limit`), `robots.txt`, and `X-Robots-Tag: noindex, nofollow, noarchive`.
-- **Mobile-First PWA Experience**
-  - Responsive light UI optimized for iOS Safari & Android mobile browsers with installable Web App Manifest (`manifest.webmanifest`).
+  - Agent turns run detached on both the local server and remote PCs — locking your phone, closing Safari, or switching chats will **not** cancel an active run.
+  - Re-opening `/c/<session-id>` automatically re-attaches (`/api/chat/attach`) and replays buffered progress live.
+- **Multi-User Ready & Revocable Agent Keys**
+  - Authenticates against `AUTH_API_BASE` (`/login`, `/me`, `/logout`) via [php-mongo-jwt-api](https://github.com/sinhsac/php-mongo-jwt-api).
+  - **Central server (`local`) is always strictly `admin`-only** ([`src/auth.js`](src/auth.js)).
+  - Generate per-PC revocable **Agent Keys (`agyk_...`, SHA-256 hashed)** in the web UI or pair directly from the PC Tray Dashboard using `hotrogiaiphapso.info` credentials (`POST /api/agent-keys/pair`).
+  - Set `ALLOW_REMOTE_USERS=true` in `.env` to let other users sign in and control **only** their own paired PCs (strict owner isolation).
+- **Direct Machine Control & Mobile-First iOS Safari PWA**
+  - **Quick Terminal (`>_ Shell`)** or inline `/sh <command>`, **Workspace File Browser**, **System & AGY Quota Panel**, and **Agent Event Logs**.
+  - Crisp light theme (with optional dark toggle), iOS Safari `visualViewport` keyboard pinning, swipe gestures, bottom sheets, and installable PWA (`manifest.webmanifest`).
 
 ---
 
@@ -37,30 +40,57 @@ A self-hosted, mobile-first web chat and remote server control portal for **Anti
 
 ```text
 Browser / Mobile PWA (public/)
-        │  HTTPS + Bearer JWT + SSE Stream
+        │  HTTPS + Bearer JWT + SSE Stream + X-Agent-Id
         ▼
 Apache / Nginx Reverse Proxy
-        │  ProxyPass -> 127.0.0.1:3456
+  ├── /agent/ws  ──▶ ws://127.0.0.1:3456/agent/ws  (WebSocket Tunnel)
+  └── /          ──▶ http://127.0.0.1:3456/        (HTTP + SSE)
         ▼
 Node.js + Express Server (server.js)
-  ├── src/agyService.js    ──▶ Local Antigravity CLI (`agy`) + Background Run Manager
-  ├── src/systemService.js ──▶ Quick Shell, File Browser, CPU/RAM/Disk & PM2 Metrics
-  ├── src/auth.js          ──▶ Admin-Only JWT Verification (php-mongo-jwt-api)
-  └── src/cloudSync.js     ──▶ Optional Conversation Metadata Sync (/data/myai_conversations)
+  ├── src/agyService.js     ──▶ Local Antigravity CLI (`agy`) + Background Runs (Admin-Only)
+  ├── src/agentHub.js       ──▶ WebSocket Hub, Remote RPC, Remote Background Runs & Event Logs
+  ├── src/agentKeyStore.js  ──▶ SHA-256 Hashed Agent Keys (`agyk_...`) & Per-User Ownership
+  ├── src/systemService.js  ──▶ Quick Shell, File Browser, CPU/RAM/Disk & PM2 Metrics
+  ├── src/auth.js           ──▶ JWT Verification via php-mongo-jwt-api
+  └── src/cloudSync.js      ──▶ Optional Conversation & Key Metadata Sync
+        ▲
+        │  Outbound WSS (/agent/ws) + Agent Key (`agyk_...`)
+        │
+Remote PC Agents (Windows .exe / macOS .app / Linux binary)
+  └── Systray + Local Event Log Dashboard (127.0.0.1:43120) + Local `agy` CLI
 ```
 
 ---
 
-## Requirements
+## Download & Install Remote PC Agent (Windows / macOS / Linux)
 
-- **Node.js** `>= 22.0.0`
-- **Antigravity CLI (`agy`)** installed and authenticated on the host machine
-- **JWT Auth Backend** compatible with `/login`, `/me`, `/logout` (such as [php-mongo-jwt-api](https://github.com/sinhsac/php-mongo-jwt-api))
-- Optional: **PM2** and **Apache2 / Nginx** with HTTPS for production deployment
+Prebuilt native executables (no Python installation required) are built automatically by [GitHub Actions](.github/workflows/build-agent.yml) and published on **[GitHub Releases](https://github.com/sinhsac/antigravity-web-portal/releases/latest)**:
+
+| Platform | Binary Format | Behavior |
+| --- | --- | --- |
+| **Windows (x64)** | `MyAI-Agent-windows-x64.exe` | Double-click to run silently in the Windows System Tray |
+| **macOS (Apple Silicon)** | `MyAI-Agent-macos-arm64.zip` (`MyAI-Agent.app`) | Runs cleanly in the macOS Menu Bar (`LSUIElement=true`) |
+| **Linux (x64)** | `MyAI-Agent-linux-x64.tar.gz` (`MyAI-Agent`) | System Tray on desktop or automatic `--headless` on servers |
+
+### Pairing a PC Agent in 30 Seconds
+1. Make sure **Antigravity CLI (`agy`)** is installed and signed in on your PC.
+2. Download and launch `MyAI-Agent` for your OS — the **AGY** icon appears in your System Tray / Menu Bar and opens `http://127.0.0.1:43120`.
+3. Choose either pairing method:
+   - **One-click login**: sign in with your `hotrogiaiphapso.info` username & password → the portal issues a dedicated `agyk_...` key for that PC (your password is never stored).
+   - **Manual Agent Key**: open **🤖 Keys** in the Web Portal, create a key, and paste it into the PC Agent dashboard.
+4. Your PC immediately appears online in the Web Portal's **Agent Selector**!
+
+For running from source, OS autostart scripts (`install-windows.bat`, `install-macos.sh`, `install-linux.sh`), or building locally with PyInstaller, see [`agent-client/README.md`](agent-client/README.md).
 
 ---
 
-## Quick Start
+## Server Quick Start
+
+### Requirements
+- **Node.js** `>= 22.0.0`
+- **Antigravity CLI (`agy`)** installed and authenticated on the host machine (for the `local` server agent)
+- **JWT Auth Backend** compatible with `/login`, `/me`, `/logout` (such as [php-mongo-jwt-api](https://github.com/sinhsac/php-mongo-jwt-api))
+- Optional: **PM2** and **Apache2** (`mod_proxy`, `mod_proxy_http`, `mod_proxy_wstunnel`) with HTTPS
 
 ```bash
 # 1. Clone the repository
@@ -84,11 +114,12 @@ npm start
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `PORT` | `3456` | HTTP port Express listens on |
+| `PORT` | `3456` | HTTP + WebSocket port Express listens on |
 | `HOST` | `127.0.0.1` | Bind interface (keep loopback behind a reverse proxy) |
 | `NODE_ENV` | `production` | Runtime environment |
-| `AUTH_API_BASE` | — | Base URL of your JWT auth API (e.g. `https://api.example.com`) |
-| `ENABLE_CLOUD_SYNC` | `true` | Sync conversation metadata to `/data/myai_conversations` |
+| `AUTH_API_BASE` | — | Base URL of your JWT auth API (e.g. `https://hotrogiaiphapso.info`) |
+| `ALLOW_REMOTE_USERS` | `false` | `false` = admin-only portal; `true` = non-admin users can log in and control **only** their own remote PC agents (`local` always stays admin-only) |
+| `ENABLE_CLOUD_SYNC` | `true` | Sync conversation & key metadata to `/data/myai_conversations` |
 | `AGY_BIN` | `~/.local/bin/agy` | Path to the `agy` CLI binary |
 | `AGY_DATA_DIR` | `~/.gemini/antigravity-cli` | Path to Antigravity CLI data/brain directory |
 | `DEFAULT_CWD` | — | Default workspace directory for new conversations |
@@ -105,47 +136,55 @@ npm start
 
 ### Running with PM2
 
-Update paths in [`ecosystem.config.cjs`](ecosystem.config.cjs) as needed, then start:
-
 ```bash
 pm2 start ecosystem.config.cjs
 pm2 save
 pm2 logs myai-agy
 ```
 
-### Apache Reverse Proxy + SSL
+### Apache Reverse Proxy + WebSocket + SSL
 
-An example Apache virtual host configuration is provided in [`apache/myai.hotrogiaiphapso.info.conf`](apache/myai.hotrogiaiphapso.info.conf) along with [`setup-apache.sh`](setup-apache.sh). Adapt the domain name and paths to your server, ensure proxy buffering is disabled for SSE endpoints (`/api/chat/stream` and `/api/chat/attach`), and enable TLS with Certbot.
+Use [`apache/myai.hotrogiaiphapso.info.conf`](apache/myai.hotrogiaiphapso.info.conf) and [`setup-apache.sh`](setup-apache.sh). Make sure `proxy_wstunnel` is enabled and `ProxyPass /agent/ws ws://127.0.0.1:3456/agent/ws` is placed **before** `ProxyPass /`:
+
+```bash
+sudo bash setup-apache.sh
+```
 
 ---
 
 ## API Reference
 
-All `/api/*` endpoints (except `/api/health` and `/api/auth/login`) require `Authorization: Bearer <admin-jwt>`.
+All `/api/*` endpoints (except `/api/health`, `/api/auth/login`, and `/api/agent-keys/pair`) require `Authorization: Bearer <jwt>`. Pass `X-Agent-Id: local` or `X-Agent-Id: remote:<keyId>` to target a specific machine.
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | `GET` | `/api/health` | Service health check |
-| `POST` | `/api/auth/login` | Authenticate admin user against `AUTH_API_BASE` |
-| `GET` | `/api/auth/me` | Current admin profile & default configuration |
+| `POST` | `/api/auth/login` | Authenticate against `AUTH_API_BASE` |
+| `GET` | `/api/auth/me` | Current user profile, role & defaults |
 | `POST` | `/api/auth/logout` | Revoke session token upstream |
 | `GET` | `/api/auth/services` | Upstream auth & cloud sync service status |
-| `GET` | `/api/agy/models` | Available models from `agy models` |
-| `GET` | `/api/agy/usage` | Usage/quota statistics from `agy usage` |
+| `WS` | `/agent/ws` | WebSocket tunnel endpoint for Remote PC Agents |
+| `GET` | `/api/agents` | List accessible agents (`local` for admin + user's remote PCs) |
+| `GET` | `/api/agents/events` | View hub + remote PC event logs |
+| `GET` / `POST` | `/api/agent-keys` | List or create revocable Agent Keys (`agyk_...`) |
+| `DELETE` | `/api/agent-keys/:id` | Revoke an Agent Key & disconnect live PC socket |
+| `POST` | `/api/agent-keys/pair` | Pair a PC Agent directly with `AUTH_API_BASE` credentials |
+| `GET` | `/api/agy/models` | Available models from `agy models` on target agent |
+| `GET` | `/api/agy/usage` | Usage/quota statistics from `agy usage` on target agent |
 | `GET` / `PUT` | `/api/preferences` | Read or update persisted UI preferences |
 | `POST` | `/api/sync/pull` | Pull synced conversation metadata from cloud |
-| `GET` | `/api/conversations` | List local + synced conversations |
-| `GET` | `/api/conversations/:id` | Load conversation transcript & metadata |
+| `GET` | `/api/conversations` | List conversations on target agent |
+| `GET` | `/api/conversations/:id` | Load full conversation transcript & metadata |
 | `GET` | `/api/conversations/:id/artifacts/:name` | View conversation artifact file |
 | `PATCH` / `DELETE` | `/api/conversations/:id` | Pin, rename, or delete a conversation |
-| `POST` | `/api/chat/stream` | Start an `agy` turn and stream SSE events |
+| `POST` | `/api/chat/stream` | Start an `agy` turn on target agent and stream SSE events |
 | `POST` | `/api/chat/attach` | Re-attach SSE stream to an active background run |
 | `POST` | `/api/chat/stop` | Stop an active background run |
 | `GET` | `/api/chat/active` | List currently running background turns |
-| `GET` | `/api/system/info` | CPU, RAM, disk, and PM2 process info |
-| `POST` | `/api/system/exec` | Execute a quick shell command |
-| `GET` | `/api/system/files` | Browse files inside workspaces |
-| `GET` | `/api/system/file-preview` | Preview file contents |
+| `GET` | `/api/system/info` | CPU, RAM, disk, workspaces & PM2 info on target agent |
+| `POST` | `/api/system/exec` | Execute a quick shell command on target agent |
+| `GET` | `/api/system/files` | Browse files on target agent |
+| `GET` | `/api/system/file-preview` | Preview file contents on target agent |
 
 ---
 
@@ -153,29 +192,44 @@ All `/api/*` endpoints (except `/api/health` and `/api/auth/login`) require `Aut
 
 ```text
 antigravity-web-portal/
-├── server.js                 # Express app, security headers, REST & SSE endpoints
-├── ecosystem.config.cjs      # PM2 process configuration
-├── setup-apache.sh           # Apache vhost + SSL helper script
-├── apache/                   # Reverse-proxy Apache config template
+├── server.js                      # Express app, REST, SSE & WebSocket Hub router
+├── ecosystem.config.cjs           # PM2 process configuration
+├── setup-apache.sh                # Apache HTTP + WebSocket (/agent/ws) + SSL script
+├── apache/                        # Reverse-proxy Apache config template
+├── .github/workflows/
+│   └── build-agent.yml            # CI/CD: builds Windows .exe, macOS .app & Linux binary
 ├── src/
-│   ├── config.js             # Environment loader & defaults
-│   ├── auth.js               # Admin-only JWT proxy & verification middleware
-│   ├── agyService.js         # Antigravity CLI runner, background sessions & SSE broadcaster
-│   ├── cloudSync.js          # Optional MongoDB metadata sync client
-│   └── systemService.js      # Quick shell, file browser, host & PM2 telemetry
-└── public/
-    ├── index.html            # Mobile-first PWA shell
-    ├── app.js                # Chat UI, live SSE streaming, re-attach & drawers
-    ├── styles.css            # Responsive light theme
-    ├── manifest.webmanifest  # PWA manifest
-    └── robots.txt            # Disallow search engine indexing
+│   ├── config.js                  # Environment loader & defaults
+│   ├── auth.js                    # JWT proxy, admin-only local guard & multi-user gate
+│   ├── agentKeyStore.js           # SHA-256 hashed Agent Keys (`agyk_...`) & cloud sync
+│   ├── agentHub.js                # WebSocket Hub, RPC multiplexer, remote runs & event logs
+│   ├── agyService.js              # Local Antigravity CLI runner & background sessions
+│   ├── cloudSync.js               # Optional MongoDB metadata sync client
+│   └── systemService.js           # Quick shell, file browser, host & PM2 telemetry
+├── public/
+│   ├── index.html                 # Mobile-first iOS Safari PWA shell
+│   ├── app.js                     # Chat UI, Agent selector, Keys/Logs modal & rich tool cards
+│   ├── styles.css                 # Responsive light/dark theme
+│   ├── manifest.webmanifest       # PWA manifest
+│   ├── icon.svg                   # App icon
+│   └── robots.txt                 # Disallow search engine indexing
+└── agent-client/                  # Cross-platform PC Agent Client (Win/Mac/Linux)
+    ├── tray_app.py                # System Tray / Menu Bar app + headless fallback
+    ├── local_ui.py                # Local dashboard (127.0.0.1:43120) & live Event Logs
+    ├── ws_client.py               # Resilient WebSocket client & RPC dispatcher
+    ├── agent_core.py              # Cross-platform AGY runner, history, shell & rotating logs
+    ├── build-binary.py            # PyInstaller builder (.exe / .app / Linux binary)
+    ├── install-windows.bat        # Windows background autostart installer
+    ├── install-macos.sh           # macOS LaunchAgent installer
+    ├── install-linux.sh           # Linux desktop autostart / systemd user service installer
+    └── README.md                  # PC Agent documentation
 ```
 
 ---
 
 ## Related Projects
 
-- **[php-mongo-jwt-api](https://github.com/sinhsac/php-mongo-jwt-api)** — Companion PHP + MongoDB Atlas JWT Auth & Dynamic REST API platform used for authentication and conversation metadata sync.
+- **[php-mongo-jwt-api](https://github.com/sinhsac/php-mongo-jwt-api)** — Companion PHP + MongoDB Atlas JWT Auth & Dynamic REST API platform used for authentication and conversation/key metadata sync.
 
 ---
 

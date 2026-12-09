@@ -2268,6 +2268,20 @@
         const keys = data.keys || [];
         els.modalAgentsBody.innerHTML = '';
 
+        const dlBanner = document.createElement('div');
+        dlBanner.className = 'agent-card';
+        dlBanner.style.marginBottom = '12px';
+        dlBanner.innerHTML = `
+          <div class="agent-card-info">
+            <div class="agent-card-title">⬇ Tải PC Agent (Windows .exe / macOS .app / Linux)</div>
+            <div class="agent-card-sub">Chạy ngầm System Tray, xem Event Logs, không cần cài Python hay mở port.</div>
+          </div>
+          <a href="https://github.com/sinhsac/antigravity-web-portal/releases/latest" target="_blank" rel="noopener" class="btn btn-primary btn-xs" style="text-decoration:none;">
+            Tải bản Release ↗
+          </a>
+        `;
+        els.modalAgentsBody.appendChild(dlBanner);
+
         const form = document.createElement('form');
         form.className = 'key-create-row';
         form.innerHTML = `

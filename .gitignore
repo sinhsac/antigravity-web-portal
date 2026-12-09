@@ -6,6 +6,7 @@ logs/
 agent-client/.venv/
 agent-client/__pycache__/
 agent-client/build/
+agent-client/build_assets/
 agent-client/dist/
 agent-client/*.spec
 agent-client/start-hidden.vbs
