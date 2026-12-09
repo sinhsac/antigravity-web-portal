@@ -83,11 +83,23 @@
     btnMobileNewChat: $('btn-mobile-new-chat'),
     topbarControls: $('topbar-controls'),
     btnCloseControls: $('btn-close-controls'),
+    sheetAgentChips: $('sheet-agent-chips'),
+    sheetModeSeg: $('sheet-mode-seg'),
+    sheetEffortSeg: $('sheet-effort-seg'),
+    btnSheetRename: $('btn-sheet-rename'),
+    btnSheetExport: $('btn-sheet-export'),
     btnSheetAgents: $('btn-sheet-agents'),
     btnSheetSystem: $('btn-sheet-system'),
     btnSheetFiles: $('btn-sheet-files'),
     btnSheetTheme: $('btn-sheet-theme'),
     btnScrollBottom: $('btn-scroll-bottom'),
+    btnComposerShell: $('btn-composer-shell'),
+    btnComposerAgent: $('btn-composer-agent'),
+    composerAgentLabel: $('composer-agent-label'),
+    modalCodeViewer: $('modal-code-viewer'),
+    codeViewerTitle: $('code-viewer-title'),
+    codeViewerCode: $('code-viewer-code'),
+    btnCodeViewerCopy: $('btn-code-viewer-copy'),
     selectAgent: $('select-agent'),
     selectCwd: $('select-cwd'),
     selectModel: $('select-model'),
@@ -251,13 +263,16 @@
         container.className = 'code-block-wrap';
         const bar = document.createElement('div');
         bar.className = 'code-block-bar';
-        bar.innerHTML = `<span>${escapeHtml(lang)}</span><button type="button" class="code-copy-btn">Copy</button>`;
-        const copyBtn = bar.querySelector('.code-copy-btn');
+        bar.innerHTML = `<span>${escapeHtml(lang)}</span><span class="code-block-actions"><button type="button" class="code-copy-btn code-expand-btn" title="Phóng to toàn màn hình">⛶</button><button type="button" class="code-copy-btn code-do-copy">Copy</button></span>`;
+        const rawCodeText = code ? code.textContent : pre.textContent;
+        const copyBtn = bar.querySelector('.code-do-copy');
         copyBtn.addEventListener('click', () => {
-          navigator.clipboard?.writeText(code ? code.textContent : pre.textContent);
+          navigator.clipboard?.writeText(rawCodeText);
           copyBtn.textContent = 'Copied!';
           setTimeout(() => (copyBtn.textContent = 'Copy'), 1500);
         });
+        const expandBtn = bar.querySelector('.code-expand-btn');
+        expandBtn.addEventListener('click', () => openCodeViewer(rawCodeText, lang));
 
         pre.parentNode.insertBefore(container, pre);
         container.appendChild(bar);
@@ -402,7 +417,59 @@
       els.selectAgent.innerHTML = opts;
       if (state.currentAgentId) els.selectAgent.value = state.currentAgentId;
     }
+    if (els.sheetAgentChips) {
+      els.sheetAgentChips.innerHTML = '';
+      if (!state.agents.length) {
+        els.sheetAgentChips.innerHTML = '<span class="muted" style="font-size:12.5px;">Chưa có PC Agent online</span>';
+      } else {
+        for (const a of state.agents) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `sheet-chip${a.id === state.currentAgentId ? ' active' : ''}`;
+          btn.disabled = !a.online;
+          const ico = platformIcon(a.platform, a.isLocal);
+          const dot = a.online ? '🟢' : '⚪';
+          btn.textContent = `${dot} ${ico} ${a.name}${a.activeRuns ? ` (${a.activeRuns})` : ''}`;
+          btn.addEventListener('click', () => {
+            switchAgent(a.id);
+            closeControlsSheet();
+          });
+          els.sheetAgentChips.appendChild(btn);
+        }
+      }
+    }
     updateMobileMetaPill();
+  }
+
+  function syncSheetSegmentedControls() {
+    if (els.sheetModeSeg) {
+      const curMode = els.selectMode.value;
+      els.sheetModeSeg.querySelectorAll('.seg-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.mode === curMode);
+      });
+    }
+    if (els.sheetEffortSeg) {
+      const curEffort = els.selectEffort.value || '';
+      els.sheetEffortSeg.querySelectorAll('.seg-btn').forEach((btn) => {
+        btn.classList.toggle('active', (btn.dataset.effort || '') === curEffort);
+      });
+    }
+  }
+
+  function openCodeViewer(codeText, lang = 'code') {
+    if (!els.modalCodeViewer || !els.codeViewerCode) return;
+    els.codeViewerTitle.textContent = lang || 'code';
+    els.codeViewerCode.className = lang && lang !== 'code' ? `language-${lang}` : '';
+    els.codeViewerCode.textContent = String(codeText || '');
+    if (window.hljs) {
+      try {
+        window.hljs.highlightElement(els.codeViewerCode);
+      } catch {
+        // ignore
+      }
+    }
+    els.codeViewerCode.dataset.raw = String(codeText || '');
+    els.modalCodeViewer.classList.remove('hidden');
   }
 
   async function loadAgents({ keepSelection = true } = {}) {
@@ -457,6 +524,7 @@
     const saved = loadLocalPrefs();
     if (saved.mode || defaults.mode) els.selectMode.value = saved.mode || defaults.mode;
     if (saved.effort || defaults.effort) els.selectEffort.value = saved.effort || defaults.effort;
+    syncSheetSegmentedControls();
 
     // Load available agents FIRST so X-Agent-Id is valid for all subsequent calls
     await loadAgents({ keepSelection: true });
@@ -813,6 +881,8 @@
     els.currentTitle.textContent = 'Cuộc trò chuyện mới';
     els.btnRenameCurrent.classList.add('hidden');
     els.btnExportMd?.classList.add('hidden');
+    els.btnSheetRename?.classList.add('hidden');
+    els.btnSheetExport?.classList.add('hidden');
     els.currentIdBadge.classList.add('hidden');
     els.artifactsBar.classList.add('hidden');
     els.messagesList.innerHTML = '';
@@ -843,6 +913,8 @@
       els.currentTitle.textContent = data.title || `Session ${data.id.slice(0, 8)}`;
       els.btnRenameCurrent.classList.remove('hidden');
       els.btnExportMd?.classList.remove('hidden');
+      els.btnSheetRename?.classList.remove('hidden');
+      els.btnSheetExport?.classList.remove('hidden');
       els.currentIdBadge.textContent = data.id.slice(0, 8);
       els.currentIdBadge.dataset.fullId = data.id;
       els.currentIdBadge.classList.remove('hidden');
@@ -954,6 +1026,25 @@
     bubble.className = 'msg-user-bubble';
     bubble.textContent = text;
     wrap.appendChild(bubble);
+
+    const actions = document.createElement('div');
+    actions.className = 'msg-user-actions';
+    actions.innerHTML = `
+      <button type="button" class="msg-mini-btn btn-copy-user" title="Copy tin nhắn">📋 Copy</button>
+      <button type="button" class="msg-mini-btn btn-reuse-user" title="Điền lại vào ô nhập">↻ Dùng lại</button>
+    `;
+    actions.querySelector('.btn-copy-user').addEventListener('click', (e) => {
+      navigator.clipboard?.writeText(text);
+      const b = e.currentTarget;
+      b.textContent = '✓ Copied';
+      setTimeout(() => (b.textContent = '📋 Copy'), 1400);
+    });
+    actions.querySelector('.btn-reuse-user').addEventListener('click', () => {
+      els.promptInput.value = text;
+      autoResizeTextarea();
+      els.promptInput.focus();
+    });
+    wrap.appendChild(actions);
     return wrap;
   }
 
@@ -1508,29 +1599,70 @@
     blocksWrap.style.gap = '10px';
 
     let latestStepsCardEl = null;
+    let pendingGroup = [];
+
+    const flushToolGroup = () => {
+      if (!pendingGroup.length) return;
+      if (pendingGroup.length === 1) {
+        blocksWrap.appendChild(pendingGroup[0].el);
+      } else {
+        const groupDetails = document.createElement('details');
+        groupDetails.className = 'tool-group-card';
+        const cmdCount = pendingGroup.filter((t) => t.name === 'run_command').length;
+        const fileCount = pendingGroup.length - cmdCount;
+        const parts = [];
+        if (fileCount) parts.push(`${fileCount} file`);
+        if (cmdCount) parts.push(`${cmdCount} lệnh`);
+        const summary = document.createElement('summary');
+        summary.innerHTML = `
+          <span style="color:var(--green);font-weight:700;">✓</span>
+          <span class="tool-group-title">Đã chạy ${pendingGroup.length} thao tác</span>
+          <span class="tool-group-tags">
+            ${parts.map((p) => `<span class="tool-meta-chip">${escapeHtml(p)}</span>`).join('')}
+          </span>
+        `;
+        const body = document.createElement('div');
+        body.className = 'tool-group-body';
+        for (const item of pendingGroup) {
+          body.appendChild(item.el);
+        }
+        groupDetails.appendChild(summary);
+        groupDetails.appendChild(body);
+        blocksWrap.appendChild(groupDetails);
+      }
+      pendingGroup = [];
+    };
+
     for (const block of msg.blocks || []) {
       if (block.type === 'thinking') {
+        flushToolGroup();
         blocksWrap.appendChild(createThinkingBlockEl(block.text));
       } else if (block.type === 'tool') {
         const el = createToolBlockEl(block);
         // Consolidate multiple update_steps calls within the same turn into one live-updated checklist card
         if (block.name === 'update_steps' && el.dataset.toolType === 'update_steps') {
+          flushToolGroup();
           if (latestStepsCardEl) {
             latestStepsCardEl.replaceWith(el);
           } else {
             blocksWrap.appendChild(el);
           }
           latestStepsCardEl = el;
+        } else if (block.status !== 'active') {
+          pendingGroup.push({ name: block.name, el });
         } else {
+          flushToolGroup();
           blocksWrap.appendChild(el);
         }
       } else if (block.type === 'text') {
+        flushToolGroup();
         const md = document.createElement('div');
         md.className = 'markdown-body';
         md.appendChild(renderMarkdown(block.text));
         blocksWrap.appendChild(md);
       }
     }
+    flushToolGroup();
     wrap.appendChild(blocksWrap);
 
     if (msg.usage && (msg.usage.input_tokens || msg.usage.output_tokens)) {
@@ -1555,6 +1687,7 @@
   function setStreamingUi(active, statusText = '', startedAtIso = null) {
     state.isStreaming = active;
     els.btnSend.disabled = active;
+    els.btnSend.classList.toggle('hidden', active);
     els.btnStop.classList.toggle('hidden', !active);
     els.streamStatusBar.classList.toggle('hidden', !active);
 
@@ -1763,6 +1896,9 @@
             els.currentIdBadge.dataset.fullId = newConversationId;
             els.currentIdBadge.classList.remove('hidden');
             els.btnRenameCurrent.classList.remove('hidden');
+            els.btnExportMd?.classList.remove('hidden');
+            els.btnSheetRename?.classList.remove('hidden');
+            els.btnSheetExport?.classList.remove('hidden');
             if (els.currentTitle.textContent === 'Cuộc trò chuyện mới') {
               els.currentTitle.textContent = prompt.slice(0, 60);
             }
@@ -2341,9 +2477,14 @@
   }
 
   function updateMobileMetaPill() {
-    if (!els.mobileMetaText) return;
     const curAgent = state.agents.find((a) => a.id === state.currentAgentId);
-    const agentTag = curAgent && !curAgent.isLocal ? `${platformIcon(curAgent.platform)} ${curAgent.name} • ` : '';
+    const agentShort = curAgent ? curAgent.name : 'Local';
+    const agentIco = curAgent ? platformIcon(curAgent.platform, curAgent.isLocal) : '🖥';
+    if (els.composerAgentLabel) {
+      els.composerAgentLabel.textContent = `${agentIco} ${agentShort}`;
+    }
+    if (!els.mobileMetaText) return;
+    const agentTag = curAgent && !curAgent.isLocal ? `${agentIco} ${curAgent.name} • ` : '';
     const modelOpt = els.selectModel.options[els.selectModel.selectedIndex];
     const modelName = (modelOpt ? modelOpt.textContent : els.selectModel.value || 'AGY')
       .replace(/\s*\([^)]+\)/, '')
@@ -2771,6 +2912,7 @@
       document.activeElement.blur();
     }
     closeMobileSidebar();
+    syncSheetSegmentedControls();
     els.topbarControls?.classList.add('sheet-open');
     els.controlsBackdrop?.classList.remove('hidden');
   }
@@ -2803,6 +2945,40 @@
   els.btnSheetAgents?.addEventListener('click', () => {
     closeControlsSheet();
     openAgentsModal('agents');
+  });
+  els.btnSheetRename?.addEventListener('click', () => {
+    closeControlsSheet();
+    els.btnRenameCurrent?.click();
+  });
+  els.btnSheetExport?.addEventListener('click', () => {
+    closeControlsSheet();
+    exportCurrentConversationMarkdown();
+  });
+  els.btnComposerShell?.addEventListener('click', () => {
+    closeControlsSheet();
+    els.btnToggleTerminal?.click();
+  });
+  els.btnComposerAgent?.addEventListener('click', openControlsSheet);
+
+  els.sheetModeSeg?.querySelectorAll('.seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      els.selectMode.value = btn.dataset.mode;
+      syncSheetSegmentedControls();
+      saveLocalPrefs();
+    });
+  });
+  els.sheetEffortSeg?.querySelectorAll('.seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      els.selectEffort.value = btn.dataset.effort || '';
+      syncSheetSegmentedControls();
+      saveLocalPrefs();
+    });
+  });
+  els.btnCodeViewerCopy?.addEventListener('click', () => {
+    const raw = els.codeViewerCode?.dataset.raw || els.codeViewerCode?.textContent || '';
+    navigator.clipboard?.writeText(raw);
+    els.btnCodeViewerCopy.textContent = '✓ Copied';
+    setTimeout(() => (els.btnCodeViewerCopy.textContent = '📋 Copy'), 1400);
   });
   els.btnOpenAgents?.addEventListener('click', () => {
     closeMobileSidebar();
@@ -2871,20 +3047,33 @@
   }, { passive: true });
 
   let sheetStartY = 0;
+  let sheetDragDy = 0;
   els.topbarControls?.addEventListener('touchstart', (e) => {
     if (els.topbarControls.scrollTop <= 0) {
       sheetStartY = e.touches[0].clientY;
+      sheetDragDy = 0;
     } else {
       sheetStartY = 0;
     }
   }, { passive: true });
-  els.topbarControls?.addEventListener('touchend', (e) => {
+  els.topbarControls?.addEventListener('touchmove', (e) => {
+    if (!sheetStartY || !els.topbarControls.classList.contains('sheet-open')) return;
+    const dy = e.touches[0].clientY - sheetStartY;
+    if (dy > 6) {
+      sheetDragDy = dy;
+      els.topbarControls.classList.add('dragging');
+      els.topbarControls.style.transform = `translateY(${Math.min(dy, 360)}px)`;
+    }
+  }, { passive: true });
+  els.topbarControls?.addEventListener('touchend', () => {
     if (!sheetStartY) return;
-    const dy = e.changedTouches[0].clientY - sheetStartY;
-    if (dy > 75 && els.topbarControls.classList.contains('sheet-open')) {
+    els.topbarControls.classList.remove('dragging');
+    els.topbarControls.style.transform = '';
+    if (sheetDragDy > 70 && els.topbarControls.classList.contains('sheet-open')) {
       closeControlsSheet();
     }
     sheetStartY = 0;
+    sheetDragDy = 0;
   }, { passive: true });
 
   // iOS Safari Visual Viewport Fix (keeps Topbar pinned & Composer flush above virtual keyboard)
@@ -2943,8 +3132,14 @@
     updateMobileMetaPill();
     saveLocalPrefs();
   });
-  els.selectMode.addEventListener('change', saveLocalPrefs);
-  els.selectEffort.addEventListener('change', saveLocalPrefs);
+  els.selectMode.addEventListener('change', () => {
+    syncSheetSegmentedControls();
+    saveLocalPrefs();
+  });
+  els.selectEffort.addEventListener('change', () => {
+    syncSheetSegmentedControls();
+    saveLocalPrefs();
+  });
 
   els.btnRenameCurrent.addEventListener('click', async () => {
     if (!state.currentConvId) return;
