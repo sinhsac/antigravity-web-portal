@@ -1177,12 +1177,33 @@ body.keyboard-open .scroll-bottom-btn { bottom: 72px; }
   flex-shrink: 0;
 }
 .tool-cmd-preview-text {
+  flex: 1;
+  min-width: 0;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   white-space: pre-wrap;
 }
+.cmd-run-ico-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--green-border);
+  background: var(--green-soft);
+  color: var(--green-text);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s, transform 0.1s;
+}
+.cmd-run-ico-btn:hover { background: var(--green); color: #fff; border-color: var(--green); }
+.cmd-run-ico-btn:active { transform: scale(0.92); }
+.cmd-run-ico-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .tool-block[open] .tool-cmd-preview { display: none; }
 
 .tool-name { font-family: var(--font-mono); font-weight: 600; color: var(--primary); }
@@ -1417,6 +1438,19 @@ body.keyboard-open .scroll-bottom-btn { bottom: 72px; }
   cursor: pointer;
 }
 .code-copy-btn:hover { color: var(--text); border-color: var(--primary); }
+.code-run-btn {
+  background: var(--green-soft);
+  border-color: var(--green-border);
+  color: var(--green-text);
+  padding: 3px 8px;
+  font-size: 11px;
+}
+.code-run-btn:hover {
+  background: var(--green);
+  border-color: var(--green);
+  color: #fff;
+}
+.code-run-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 /* Fullscreen Code / Diff Viewer Modal */
 .modal-fullscreen {

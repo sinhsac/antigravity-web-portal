@@ -236,12 +236,19 @@
           }
         }
 
+        const rawCodeText = code ? code.textContent : pre.textContent;
+        const lowerLang = String(lang || '').toLowerCase();
+        const trimmedCode = String(rawCodeText || '').trim();
+        const isRunnableShell =
+          ['bash', 'sh', 'shell', 'zsh', 'console', 'terminal', 'cmd', 'powershell', 'ps1'].includes(lowerLang) ||
+          trimmedCode.startsWith('/sh ') ||
+          trimmedCode.startsWith('$ ');
+
         const container = document.createElement('div');
         container.className = 'code-block-wrap';
         const bar = document.createElement('div');
         bar.className = 'code-block-bar';
-        bar.innerHTML = `<span>${escapeHtml(lang)}</span><span class="code-block-actions"><button type="button" class="code-copy-btn code-expand-btn" title="Phóng to toàn màn hình">⛶</button><button type="button" class="code-copy-btn code-do-copy">Copy</button></span>`;
-        const rawCodeText = code ? code.textContent : pre.textContent;
+        bar.innerHTML = `<span>${escapeHtml(lang)}</span><span class="code-block-actions">${isRunnableShell ? '<button type="button" class="code-copy-btn code-run-btn" title="Chạy lệnh ngay" aria-label="Chạy lệnh">▶</button>' : ''}<button type="button" class="code-copy-btn code-expand-btn" title="Phóng to toàn màn hình" aria-label="Phóng to">⛶</button><button type="button" class="code-copy-btn code-do-copy">Copy</button></span>`;
         const copyBtn = bar.querySelector('.code-do-copy');
         copyBtn.addEventListener('click', () => {
           navigator.clipboard?.writeText(rawCodeText);
@@ -250,6 +257,25 @@
         });
         const expandBtn = bar.querySelector('.code-expand-btn');
         expandBtn.addEventListener('click', () => openCodeViewer(rawCodeText, lang));
+        const runBtn = bar.querySelector('.code-run-btn');
+        if (runBtn) {
+          runBtn.addEventListener('click', async () => {
+            const cleanCmd = trimmedCode
+              .split('\n')
+              .map((line) => line.replace(/^\s*(?:\/sh\s+|\$\s+)/, ''))
+              .join('\n')
+              .trim();
+            if (!cleanCmd) return;
+            runBtn.disabled = true;
+            runBtn.textContent = '…';
+            try {
+              await runInlineShell(cleanCmd);
+            } finally {
+              runBtn.disabled = false;
+              runBtn.textContent = '▶';
+            }
+          });
+        }
 
         pre.parentNode.insertBefore(container, pre);
         container.appendChild(bar);
@@ -1252,24 +1278,50 @@
     `;
     details.appendChild(summary);
 
-    // Always-visible command preview strip so user sees EXACTLY what command runs without clicking!
+    // Always-visible command preview strip with 1-click icon Run button!
     if (cmd) {
       const preview = document.createElement('div');
       preview.className = 'tool-cmd-preview';
-      preview.innerHTML = `<span class="cmd-dollar">$</span><span class="tool-cmd-preview-text">${escapeHtml(cmd)}</span>`;
+      preview.innerHTML = `<span class="cmd-dollar">$</span><span class="tool-cmd-preview-text">${escapeHtml(cmd)}</span><button type="button" class="cmd-run-ico-btn" title="Chạy lại lệnh này" aria-label="Chạy lệnh">▶</button>`;
+      const rBtn = preview.querySelector('.cmd-run-ico-btn');
+      rBtn.addEventListener('click', async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        rBtn.disabled = true;
+        rBtn.textContent = '…';
+        try {
+          await runInlineShell(cmd);
+        } finally {
+          rBtn.disabled = false;
+          rBtn.textContent = '▶';
+        }
+      });
       details.appendChild(preview);
     }
 
     const body = document.createElement('div');
     body.className = 'tool-body';
     if (cmd) {
-      const lbl = document.createElement('div');
-      lbl.className = 'tool-label';
-      lbl.textContent = 'Lệnh thực thi';
+      const lblRow = document.createElement('div');
+      lblRow.style.display = 'flex';
+      lblRow.style.alignItems = 'center';
+      lblRow.style.justifyContent = 'space-between';
+      lblRow.innerHTML = '<span class="tool-label">Lệnh thực thi</span><button type="button" class="cmd-run-ico-btn" title="Chạy lại lệnh này" aria-label="Chạy lệnh">▶</button>';
+      const rBtn2 = lblRow.querySelector('.cmd-run-ico-btn');
+      rBtn2.addEventListener('click', async () => {
+        rBtn2.disabled = true;
+        rBtn2.textContent = '…';
+        try {
+          await runInlineShell(cmd);
+        } finally {
+          rBtn2.disabled = false;
+          rBtn2.textContent = '▶';
+        }
+      });
       const pre = document.createElement('pre');
       pre.className = 'tool-pre';
       pre.textContent = `$ ${cmd}`;
-      body.appendChild(lbl);
+      body.appendChild(lblRow);
       body.appendChild(pre);
     }
     if (tool.output) {
