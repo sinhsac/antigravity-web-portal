@@ -186,7 +186,7 @@ async function refreshAll(){
       abtn.style.color = autostartEnabled ? '#15803d' : '';
       abtn.title = d.autostart.method || '';
     }
-    document.getElementById('sub-info').textContent = 'v' + (d.version || '1.2.0') + ' • ' + (d.agentId || 'Chưa ghép nối') + ' • Active runs: ' + (d.activeRuns || 0);
+    document.getElementById('sub-info').textContent = 'v' + (d.version || '1.2.1') + ' • ' + (d.agentId || 'Chưa ghép nối') + ' • Active runs: ' + (d.activeRuns || 0);
     document.getElementById('log-file-path').textContent = 'File log: ' + (d.logFile || '');
     if (d.config && d.config.portal_url) {
       document.getElementById('open-portal-link').href = d.config.portal_url;

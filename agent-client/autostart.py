@@ -52,11 +52,11 @@ def _mac_plist_file() -> Path:
 
 
 def _linux_use_desktop() -> bool:
-    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
-        return True
+    if _linux_systemd_file().exists():
+        return False
     if _linux_desktop_file().exists():
         return True
-    return not _linux_systemd_file().exists() and (Path.home() / ".config" / "autostart").exists()
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
 def is_enabled() -> bool:
@@ -181,6 +181,7 @@ def set_enabled(enable: bool) -> Dict[str, Any]:
                     "After=network-online.target\n\n"
                     "[Service]\n"
                     "Type=simple\n"
+                    "Environment=\"PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n"
                     f"ExecStart={exec_line}\n"
                     "Restart=always\n"
                     "RestartSec=5\n\n"

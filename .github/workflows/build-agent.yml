@@ -26,7 +26,9 @@ jobs:
           - os: macos-latest
             label: macos-arm64
             artifact: MyAI-Agent-macos-arm64.zip
-          - os: ubuntu-latest
+          # Pin ubuntu-24.04 instead of ubuntu-latest (26.04 compiles Python & system libs with
+          # -march=x86-64-v3 / AVX2, causing SIGILL "Illegal instruction" on non-AVX2 x86_64 CPUs)
+          - os: ubuntu-24.04
             label: linux-x64
             artifact: MyAI-Agent-linux-x64.tar.gz
 
@@ -66,8 +68,10 @@ jobs:
       - name: Package Linux binary (.tar.gz)
         if: matrix.label == 'linux-x64'
         run: |
-          mkdir -p release-assets
+          python -c "import sysconfig; cflags = sysconfig.get_config_var('CFLAGS') or ''; assert 'x86-64-v3' not in cflags, f'Unexpected x86-64-v3 Python build: {cflags}'"
           chmod +x agent-client/dist/MyAI-Agent
+          ./agent-client/dist/MyAI-Agent --help >/dev/null
+          mkdir -p release-assets
           tar -czf release-assets/MyAI-Agent-linux-x64.tar.gz -C agent-client/dist MyAI-Agent
 
       - name: Upload build artifact
