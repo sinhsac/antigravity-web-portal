@@ -426,11 +426,10 @@
   }
 
   function formatAgentOptionText(a) {
-    const dot = a.online ? '●' : '○';
-    const osTag = platformTag(a.platform, a.isLocal);
-    const meta = osTag ? ` · ${osTag}` : '';
+    const dot = a.online ? '🟢' : '⚪';
+    const ico = platformIcon(a.platform, a.isLocal);
     const suffix = a.online ? (a.activeRuns ? ` (${a.activeRuns})` : '') : ' (offline)';
-    return `${dot} ${a.name}${meta}${suffix}`;
+    return `${dot} ${ico} ${a.name}${suffix}`;
   }
 
   function renderAgentSelectors() {
@@ -461,8 +460,9 @@
           btn.type = 'button';
           btn.className = `sheet-chip${a.id === state.currentAgentId ? ' active' : ''}`;
           btn.disabled = !a.online;
-          const osTag = platformTag(a.platform, a.isLocal);
-          btn.innerHTML = `<span class="agent-dot ${a.online ? 'agent-dot-online' : 'agent-dot-offline'}"></span><span>${escapeHtml(a.name)}${a.activeRuns ? ` (${a.activeRuns})` : ''}</span>${osTag ? `<span class="agent-os-tag">${escapeHtml(osTag)}</span>` : ''}`;
+          const ico = platformIcon(a.platform, a.isLocal);
+          const dot = a.online ? '🟢' : '⚪';
+          btn.textContent = `${dot} ${ico} ${a.name}${a.activeRuns ? ` (${a.activeRuns})` : ''}`;
           btn.addEventListener('click', () => {
             switchAgent(a.id);
             closeControlsSheet();
@@ -2867,11 +2867,12 @@
   function updateMobileMetaPill() {
     const curAgent = state.agents.find((a) => a.id === state.currentAgentId);
     const agentShort = curAgent ? curAgent.name : 'Local';
+    const agentIco = curAgent ? platformIcon(curAgent.platform, curAgent.isLocal) : '🖥';
     if (els.composerAgentLabel) {
-      els.composerAgentLabel.textContent = agentShort;
+      els.composerAgentLabel.textContent = `${agentIco} ${agentShort}`;
     }
     if (!els.mobileMetaText) return;
-    const agentTag = curAgent && !curAgent.isLocal ? `${curAgent.name} • ` : '';
+    const agentTag = curAgent && !curAgent.isLocal ? `${agentIco} ${curAgent.name} • ` : '';
     const modelOpt = els.selectModel.options[els.selectModel.selectedIndex];
     const modelName = (modelOpt ? modelOpt.textContent : els.selectModel.value || 'AGY')
       .replace(/\s*\([^)]+\)/, '')
