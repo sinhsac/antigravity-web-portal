@@ -308,6 +308,26 @@ async function startRemoteChatRun(agentId, options) {
     throw err;
   }
 
+  // Clear any active runs already marked aborted/stale for this conversation before starting a new turn
+  if (conversationId) {
+    for (const r of Array.from(remoteRuns.values())) {
+      if (r.agentId === agentId && r.conversationId === conversationId) {
+        if (r.aborted || r.interrupted) {
+          finalizeRemoteRun(r, {
+            runId: r.runId,
+            conversationId: r.conversationId,
+            exitCode: 130,
+            aborted: true,
+          });
+        } else {
+          const err = new Error('Cuộc trò chuyện này đang chạy một lượt khác trên PC Agent. Hãy bấm Dừng (■) trước khi gửi lượt mới.');
+          err.statusCode = 409;
+          throw err;
+        }
+      }
+    }
+  }
+
   const runId = crypto.randomUUID();
   const runState = {
     runId,
@@ -381,18 +401,61 @@ async function startRemoteChatRun(agentId, options) {
   }
 }
 
-async function stopRemoteRun(agentId, { runId, conversationId }) {
-  const target = findRemoteRun(agentId, runId || conversationId);
-  if (target) target.aborted = true;
-  try {
-    const res = await callRpc(agentId, 'stop_chat_run', {
-      runId: runId || target?.runId || '',
-      conversationId: conversationId || target?.conversationId || '',
-    }, 10000);
-    return Boolean(res?.stopped);
-  } catch {
-    return false;
+async function stopRemoteRun(agentId, { runId, conversationId } = {}) {
+  const matched = [];
+  for (const r of remoteRuns.values()) {
+    if (agentId && r.agentId !== agentId) continue;
+    if ((runId && r.runId === runId) || (conversationId && r.conversationId === conversationId)) {
+      matched.push(r);
+    }
   }
+  for (const r of matched) {
+    r.aborted = true;
+  }
+
+  let rpcStopped = false;
+  try {
+    const res = await callRpc(
+      agentId,
+      'stop_chat_run',
+      {
+        runId: runId || matched[0]?.runId || '',
+        conversationId: conversationId || matched[0]?.conversationId || '',
+      },
+      6000
+    );
+    rpcStopped = Boolean(res?.stopped);
+  } catch {
+    rpcStopped = false;
+  }
+
+  if (!rpcStopped) {
+    // PC Agent is either offline OR the process already exited/interrupted on PC — purge zombie immediately!
+    for (const r of matched) {
+      finalizeRemoteRun(r, {
+        runId: r.runId,
+        conversationId: r.conversationId,
+        exitCode: 130,
+        aborted: true,
+      });
+    }
+    return matched.length > 0;
+  }
+
+  // Even when PC confirmed SIGTERM, guarantee server state unlocks within 2.5s if done frame is delayed
+  for (const r of matched) {
+    setTimeout(() => {
+      if (!r.finished) {
+        finalizeRemoteRun(r, {
+          runId: r.runId,
+          conversationId: r.conversationId,
+          exitCode: 130,
+          aborted: true,
+        });
+      }
+    }, 2500).unref?.();
+  }
+  return true;
 }
 
 function disconnectAgentsByKeyId(keyId) {
@@ -474,8 +537,26 @@ function handleAgentMessage(agent, msg) {
       }
     }
 
-    if (eventName === 'result' && payload.result?.response) {
-      runState.finalResponse = String(payload.result.response);
+    if (eventName === 'result' && payload.result) {
+      if (payload.result.response) {
+        runState.finalResponse = String(payload.result.response);
+      }
+      const rStatus = String(payload.result.status || '').toUpperCase();
+      if (rStatus === 'INTERRUPTED' || rStatus === 'CANCELLED') {
+        runState.interrupted = true;
+      }
+      // Safety watchdog: once AGY emits final 'result', guarantee run finalizes within 4s even if 'done' is dropped
+      setTimeout(() => {
+        if (!runState.finished) {
+          finalizeRemoteRun(runState, {
+            runId: runState.runId,
+            conversationId: runState.conversationId,
+            exitCode: runState.interrupted ? 130 : 0,
+            aborted: Boolean(runState.aborted),
+            interrupted: Boolean(runState.interrupted),
+          });
+        }
+      }, 4000).unref?.();
     }
 
     if (eventName === 'done') {
@@ -654,14 +735,54 @@ function attachWebSocketServer(httpServer) {
           });
         }
 
-        // Resume any active runs waiting in grace period AND re-hydrate runs that survived a server restart
+        // Reconcile active server runs against PC Agent's reported runs (prevents zombie runs after PC restart / interrupt!)
+        const pcRunsMap = new Map();
+        if (Array.isArray(msg.activeRuns)) {
+          for (const pr of msg.activeRuns) {
+            if (pr && pr.runId) pcRunsMap.set(String(pr.runId), pr);
+          }
+        }
+
         const activeRunSeqs = {};
-        for (const run of remoteRuns.values()) {
+        for (const run of Array.from(remoteRuns.values())) {
           if (run.agentId !== agentId) continue;
+          const pcEntry = pcRunsMap.get(run.runId);
+
+          if (!pcEntry) {
+            // PC Agent restarted or lost this run (interrupted!) — finalize immediately so UI never hangs!
+            emitRemoteRunEvent(run, 'error', {
+              error: `Tiến trình AGY trên "${authedAgent.name}" đã bị ngắt khi Agent khởi động lại (Interrupted). Bạn có thể gửi tiếp tin nhắn mới.`,
+            });
+            finalizeRemoteRun(run, {
+              runId: run.runId,
+              conversationId: run.conversationId,
+              exitCode: 130,
+              aborted: true,
+              interrupted: true,
+              stderr: 'Agent restarted / run interrupted',
+            });
+            continue;
+          }
+
           activeRunSeqs[run.runId] = run.lastPcSeq || 0;
           if (run.graceTimer) {
             clearTimeout(run.graceTimer);
             run.graceTimer = null;
+          }
+
+          if (pcEntry.finished) {
+            // Run finished while offline; PC is about to replay events including 'done'. Force-finalize in 4s if replay misses 'done'.
+            setTimeout(() => {
+              if (!run.finished) {
+                finalizeRemoteRun(run, {
+                  runId: run.runId,
+                  conversationId: run.conversationId,
+                  exitCode: 0,
+                  aborted: Boolean(run.aborted),
+                });
+              }
+            }, 4000).unref?.();
+          } else {
             run.lastStatusText = `${authedAgent.name}: đã kết nối lại, tiếp tục nhận tiến trình...`;
             emitRemoteRunEvent(run, 'agent_reconnected', {
               agentId,

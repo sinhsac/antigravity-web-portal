@@ -15,6 +15,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -34,7 +35,7 @@ import agent_ext
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 
-AGENT_VERSION = "1.3.0"
+AGENT_VERSION = "1.3.1"
 GITHUB_RELEASES_API = "https://api.github.com/repos/sinhsac/antigravity-web-portal/releases/latest"
 GITHUB_RELEASES_PAGE = "https://github.com/sinhsac/antigravity-web-portal/releases/latest"
 
@@ -727,6 +728,37 @@ class AgentRuntime:
         self.events.log("info", "delete_conversation", f"Đã xóa phiên {cid[:8]}")
         return {"deleted": True, "id": cid}
 
+    def _kill_run_process_tree(self, proc: subprocess.Popen, force: bool = False) -> None:
+        if proc.poll() is not None:
+            return
+        try:
+            if IS_WINDOWS:
+                subprocess.run(
+                    ["taskkill", "/F" if force else "/T", "/T", "/PID", str(proc.pid)],
+                    capture_output=True,
+                    timeout=5,
+                    **subprocess_hidden_kwargs(),
+                )
+            else:
+                sig = signal.SIGKILL if force else signal.SIGTERM
+                try:
+                    pgid = os.getpgid(proc.pid)
+                    os.killpg(pgid, sig)
+                except Exception:
+                    if force:
+                        proc.kill()
+                    else:
+                        proc.terminate()
+        except Exception:
+            pass
+        if force:
+            for stream in (proc.stdout, proc.stderr):
+                if stream:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+
     def start_chat_run(self, params: Dict[str, Any]) -> Dict[str, Any]:
         prompt = str(params.get("prompt") or "").strip()
         if not prompt:
@@ -737,10 +769,19 @@ class AgentRuntime:
         if conv_id and not CONVERSATION_ID_RE.match(conv_id):
             raise ValueError("conversationId không hợp lệ.")
 
+        stale_to_kill: List[subprocess.Popen] = []
         with self._lock:
-            for r in self._active_runs.values():
+            for rid, r in list(self._active_runs.items()):
                 if conv_id and r.get("conversationId") == conv_id:
-                    raise RuntimeError("Cuộc trò chuyện này đang chạy một lượt khác trên PC.")
+                    existing_proc = r.get("proc")
+                    if r.get("aborted") or r.get("finished") or (existing_proc is not None and existing_proc.poll() is not None):
+                        self._active_runs.pop(rid, None)
+                        if existing_proc is not None:
+                            stale_to_kill.append(existing_proc)
+                    else:
+                        raise RuntimeError("Cuộc trò chuyện này đang chạy một lượt khác trên PC.")
+        for sp in stale_to_kill:
+            self._kill_run_process_tree(sp, force=True)
 
         cwd = str(params.get("cwd") or self.config.get("default_cwd") or str(Path.home()))
         cwd_path = Path(cwd).expanduser().resolve()
@@ -769,6 +810,10 @@ class AgentRuntime:
 
         base_lines = self._count_transcript_lines(conv_id) if conv_id else 0
 
+        popen_extra = subprocess_hidden_kwargs()
+        if not IS_WINDOWS:
+            popen_extra["start_new_session"] = True
+
         proc = subprocess.Popen(
             cmd,
             cwd=str(cwd_path),
@@ -780,7 +825,7 @@ class AgentRuntime:
             encoding="utf-8",
             errors="replace",
             bufsize=1,
-            **subprocess_hidden_kwargs(),
+            **popen_extra,
         )
 
         run_info: Dict[str, Any] = {
@@ -804,15 +849,32 @@ class AgentRuntime:
 
         def pump() -> None:
             stderr_chunks: List[str] = []
+            result_reaper_started = False
+
+            def schedule_post_result_reap() -> None:
+                nonlocal result_reaper_started
+                if result_reaper_started:
+                    return
+                result_reaper_started = True
+
+                def _reap_if_hung() -> None:
+                    time.sleep(3.0)
+                    if not run_info["finished"] and proc.poll() is None:
+                        self._kill_run_process_tree(proc, force=True)
+
+                threading.Thread(target=_reap_if_hung, daemon=True).start()
 
             def read_stderr() -> None:
                 if not proc.stderr:
                     return
-                for line in proc.stderr:
-                    clean = strip_ansi(line)
-                    stderr_chunks.append(clean)
-                    if clean.strip():
-                        self._record_and_emit_run_event(run_info, "stderr", {"text": clean})
+                try:
+                    for line in proc.stderr:
+                        clean = strip_ansi(line)
+                        stderr_chunks.append(clean)
+                        if clean.strip():
+                            self._record_and_emit_run_event(run_info, "stderr", {"text": clean})
+                except Exception:
+                    pass
 
             t_err = threading.Thread(target=read_stderr, daemon=True)
             t_err.start()
@@ -837,20 +899,37 @@ class AgentRuntime:
                         if cid and not run_info["conversationId"]:
                             run_info["conversationId"] = cid
 
-                        self._record_and_emit_run_event(run_info, parsed.get("event") or "agy_event", parsed)
+                        ev_name = parsed.get("event") or "agy_event"
+                        self._record_and_emit_run_event(run_info, ev_name, parsed)
+                        if ev_name == "result":
+                            res_status = str((parsed.get("result") or {}).get("status") or "").upper()
+                            if res_status in ("INTERRUPTED", "CANCELLED"):
+                                run_info["interrupted"] = True
+                            schedule_post_result_reap()
             except Exception as e:
-                self._record_and_emit_run_event(run_info, "error", {"error": str(e)})
+                if not run_info["aborted"]:
+                    self._record_and_emit_run_event(run_info, "error", {"error": str(e)})
             finally:
-                exit_code = proc.wait()
-                t_err.join(timeout=2)
+                try:
+                    exit_code = proc.wait(timeout=2)
+                except Exception:
+                    self._kill_run_process_tree(proc, force=True)
+                    try:
+                        exit_code = proc.wait(timeout=1)
+                    except Exception:
+                        exit_code = 130
+                t_err.join(timeout=1.5)
                 done_payload = {
                     "runId": run_id,
                     "conversationId": run_info["conversationId"],
                     "exitCode": exit_code,
                     "aborted": run_info["aborted"],
+                    "interrupted": bool(run_info.get("interrupted")),
                     "stderr": "".join(stderr_chunks)[-2000:],
                 }
                 with self._lock:
+                    if run_info["finished"]:
+                        return
                     run_info["finished"] = True
                     run_info["finishedAtEpoch"] = time.time()
                     self._active_runs.pop(run_id, None)
@@ -858,7 +937,7 @@ class AgentRuntime:
                 self.events.log(
                     "info" if exit_code == 0 else "warn",
                     "chat_done",
-                    f"AGY hoàn tất (exit {exit_code}{', đã dừng' if run_info['aborted'] else ''})",
+                    f"AGY hoàn tất (exit {exit_code}{', đã dừng' if run_info['aborted'] else ''}{', interrupted' if run_info.get('interrupted') else ''})",
                 )
                 self._record_and_emit_run_event(run_info, "done", done_payload)
 
@@ -876,14 +955,18 @@ class AgentRuntime:
         for r in targets:
             r["aborted"] = True
             proc = r["proc"]
-            try:
-                proc.terminate()
-                stopped = True
-            except Exception:
-                pass
+            self._kill_run_process_tree(proc, force=False)
+            stopped = True
+
+            def _escalate_kill(target_run: Dict[str, Any], target_proc: subprocess.Popen) -> None:
+                time.sleep(1.6)
+                if not target_run.get("finished") and target_proc.poll() is None:
+                    self._kill_run_process_tree(target_proc, force=True)
+
+            threading.Thread(target=_escalate_kill, args=(r, proc), daemon=True).start()
         if stopped:
-            self.events.log("warn", "chat_stop", "Đã dừng tác vụ AGY theo yêu cầu.")
-        return {"stopped": stopped}
+            self.events.log("warn", "chat_stop", "Đã dừng & giải phóng tiến trình AGY theo yêu cầu.")
+        return {"stopped": stopped, "matched": len(targets)}
 
     def list_active_runs(self) -> List[Dict[str, Any]]:
         with self._lock:

@@ -115,8 +115,10 @@ function resolveTargetAgent(req, res) {
 // Public Health & Auth Proxy (hotrogiaiphapso.info JWT API)
 // ============================================================
 
+const PORTAL_VERSION = '1.3.1';
+
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok' });
+  res.json({ status: 'ok', version: PORTAL_VERSION });
 });
 
 app.post('/api/auth/login', loginLimiter, async (req, res) => {
@@ -986,8 +988,15 @@ app.post('/api/chat/stop', auth.requireAuth, async (req, res) => {
   const target = resolveTargetAgent(req, res);
   if (!target) return;
 
-  const { runId, conversationId } = req.body || {};
+  const { runId, conversationId, stopAll } = req.body || {};
   if (target.type === 'remote') {
+    if (stopAll && !runId && !conversationId) {
+      const active = agentHub.listActiveRemoteRuns(target.id);
+      for (const r of active) {
+        await agentHub.stopRemoteRun(target.id, { runId: r.runId, conversationId: r.conversationId });
+      }
+      return res.json({ stopped: active.length > 0, count: active.length });
+    }
     const stopped = await agentHub.stopRemoteRun(target.id, { runId, conversationId });
     return res.json({ stopped });
   }
@@ -995,6 +1004,11 @@ app.post('/api/chat/stop', auth.requireAuth, async (req, res) => {
   let stopped = false;
   if (runId) stopped = agyService.stopRunById(String(runId));
   if (!stopped && conversationId) stopped = agyService.stopConversationRun(String(conversationId));
+  if (!stopped && stopAll) {
+    for (const r of agyService.listActiveRuns()) {
+      if (agyService.stopRunById(r.runId)) stopped = true;
+    }
+  }
   res.json({ stopped });
 });
 
@@ -1804,10 +1818,44 @@ app.get('*', (_req, res) => {
   res.sendFile(path.join(publicDir, 'index.html'));
 });
 
+// Auto-reload under PM2 when server.js or src/*.js changes on disk (e.g. after git pull)
+function setupBackendAutoReload() {
+  let pendingReload = false;
+  let debounceTimer = null;
+
+  const scheduleGracefulExit = () => {
+    if (pendingReload) return;
+    pendingReload = true;
+    const checkIdle = setInterval(() => {
+      if (agyService.listActiveRuns().length === 0) {
+        clearInterval(checkIdle);
+        console.log('[myai] Backend JS files updated on disk — exiting cleanly for PM2 autorestart...');
+        setTimeout(() => process.exit(0), 150);
+      }
+    }, 1500);
+    checkIdle.unref?.();
+  };
+
+  const onFileChange = (_eventType, filename) => {
+    if (filename && !String(filename).endsWith('.js')) return;
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(scheduleGracefulExit, 2500);
+    debounceTimer.unref?.();
+  };
+
+  try {
+    fs.watch(path.join(__dirname, 'server.js'), onFileChange).unref?.();
+    fs.watch(path.join(__dirname, 'src'), onFileChange).unref?.();
+  } catch {
+    // ignore if fs.watch unsupported
+  }
+}
+
 // Create HTTP server, attach WebSocket Agent Hub at /agent/ws & start Queue/Cron Engine
 const server = http.createServer(app);
 agentHub.attachWebSocketServer(server);
 queueAndCron.initQueueAndCronEngine();
+setupBackendAutoReload();
 
 server.listen(config.port, config.host, () => {
   console.log(`[myai] Listening on http://${config.host}:${config.port} (WS Hub: /agent/ws)`);

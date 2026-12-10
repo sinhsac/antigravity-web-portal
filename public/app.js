@@ -1,6 +1,7 @@
 (() => {
   'use strict';
 
+  const FRONTEND_VERSION = '1.3.1';
   const STORAGE_TOKEN_KEY = 'myai_jwt_token';
   const STORAGE_PREFS_KEY = 'myai_ui_prefs';
   const STORAGE_LAST_CONV_KEY = 'myai_last_conv_id';
@@ -37,6 +38,8 @@
     currentPreviewFile: null,
     pendingFiles: [],
     queuedPrompts: [],
+    localFallbackQueue: [],
+    recentlyStoppedIds: new Set(),
     termMode: 'pty',
     ptySessionId: null,
     ptyAgentId: null,
@@ -398,6 +401,7 @@
       state.user = me.user;
       state.isAdmin = Boolean(me.isAdmin);
       enterWorkspace(me.defaults);
+      checkBackendVersionMismatch();
     } catch (err) {
       showLogin(err.message);
     }
@@ -990,8 +994,12 @@
       renderConversationList();
       scrollToBottom(true);
 
-      // If this conversation is actively running in background, live-attach & replay progress!
-      if (data.activeRun) {
+      // If this conversation is actively running in background (and wasn't just stopped by user), live-attach!
+      if (
+        data.activeRun &&
+        !state.recentlyStoppedIds.has(data.activeRun.runId) &&
+        !state.recentlyStoppedIds.has(data.id)
+      ) {
         await attachToRun(data.activeRun);
       }
     } catch (err) {
@@ -2031,11 +2039,20 @@
             localStorage.setItem(STORAGE_LAST_CONV_KEY, newConversationId);
             syncUrlToConversation(newConversationId, { replace: true });
           }
-          if (r.status === 'ERROR' && r.error) {
+          const rStatus = String(r.status || '').toUpperCase();
+          if (rStatus === 'ERROR' && r.error) {
             const errBox = document.createElement('div');
             errBox.className = 'alert alert-error';
             errBox.textContent = r.error;
             blocksWrap.appendChild(errBox);
+          } else if (rStatus === 'INTERRUPTED' || rStatus === 'CANCELLED') {
+            const warnBox = document.createElement('div');
+            warnBox.className = 'alert';
+            warnBox.style.background = 'rgba(217, 119, 6, 0.12)';
+            warnBox.style.border = '1px solid rgba(217, 119, 6, 0.35)';
+            warnBox.style.color = 'var(--text)';
+            warnBox.textContent = '⚡ Phiên xử lý đã bị ngắt giữa chừng (Interrupted). Bạn có thể gửi tiếp tin nhắn mới ngay bên dưới.';
+            blocksWrap.appendChild(warnBox);
           }
           if (r.response && !Array.from(stepNodes.keys()).some((k) => k.startsWith('text-'))) {
             const md = document.createElement('div');
@@ -2057,7 +2074,13 @@
           errBox.textContent = payload.error || 'Đã xảy ra lỗi khi chạy agy.';
           blocksWrap.appendChild(errBox);
         } else if (eventName === 'done') {
-          if (payload.aborted) {
+          if (payload.interrupted && !payload.aborted) {
+            const note = document.createElement('div');
+            note.className = 'muted';
+            note.style.fontSize = '12px';
+            note.textContent = '⚡ Tiến trình AGY đã dừng do gián đoạn (Interrupted) — sẵn sàng nhận lệnh mới.';
+            blocksWrap.appendChild(note);
+          } else if (payload.aborted) {
             const note = document.createElement('div');
             note.className = 'muted';
             note.style.fontSize = '12px';
@@ -2141,6 +2164,9 @@
       }
     } finally {
       const wasDetached = state.detachedByNav;
+      const wasManuallyStopped =
+        (state.activeRunId && state.recentlyStoppedIds.has(state.activeRunId)) ||
+        (state.currentConvId && state.recentlyStoppedIds.has(state.currentConvId));
       if (!wasDetached) {
         setStreamingUi(false);
         scrollToBottom();
@@ -2149,9 +2175,32 @@
         await loadConversations();
         await pollActiveRuns();
         await refreshPromptQueue();
-        // If a queued follow-up prompt just auto-started on this conversation, attach to it live!
-        if (!wasDetached && !state.isStreaming && state.currentConvId) {
-          const nextRun = (state.activeRuns || []).find((r) => r.conversationId === state.currentConvId);
+        // 1. Drain client-side fallback queue (used when server PM2 hasn't been restarted yet)
+        if (!wasDetached && !wasManuallyStopped && !state.isStreaming && state.localFallbackQueue.length > 0) {
+          const nextLocal = state.localFallbackQueue.shift();
+          renderPromptQueueBar();
+          consumeChatSse(
+            '/api/chat/stream',
+            {
+              prompt: nextLocal.prompt,
+              conversationId: state.currentConvId || nextLocal.conversationId || '',
+              model: nextLocal.model || els.selectModel.value,
+              mode: nextLocal.mode || els.selectMode.value,
+              effort: nextLocal.effort || els.selectEffort.value,
+              cwd: nextLocal.cwd || els.selectCwd.value,
+            },
+            {
+              prompt: nextLocal.prompt,
+              model: nextLocal.model || els.selectModel.value,
+            }
+          );
+          return;
+        }
+        // 2. If server-side queue auto-started the next run on this conversation, attach to it live!
+        if (!wasDetached && !wasManuallyStopped && !state.isStreaming && state.currentConvId) {
+          const nextRun = (state.activeRuns || []).find(
+            (r) => r.conversationId === state.currentConvId && !state.recentlyStoppedIds.has(r.runId)
+          );
           if (nextRun) {
             attachToRun(nextRun);
           }
@@ -2273,15 +2322,17 @@
         `/api/chat/queue?agentId=${encodeURIComponent(state.currentAgentId || '')}&conversationId=${encodeURIComponent(cid)}`
       );
       state.queuedPrompts = data.items || [];
-      renderPromptQueueBar();
     } catch {
-      // ignore
+      state.queuedPrompts = [];
     }
+    renderPromptQueueBar();
   }
 
   function renderPromptQueueBar() {
     if (!els.promptQueueBar) return;
-    const items = state.queuedPrompts || [];
+    const serverItems = (state.queuedPrompts || []).map((it) => ({ ...it, isLocalFallback: false }));
+    const localItems = (state.localFallbackQueue || []).map((it) => ({ ...it, isLocalFallback: true }));
+    const items = [...serverItems, ...localItems];
     if (!items.length) {
       els.promptQueueBar.classList.add('hidden');
       els.promptQueueBar.innerHTML = '';
@@ -2297,6 +2348,11 @@
         <button type="button" class="btn btn-ghost btn-xs" title="Xóa khỏi hàng đợi">✕</button>
       `;
       row.querySelector('button').addEventListener('click', async () => {
+        if (it.isLocalFallback) {
+          state.localFallbackQueue = state.localFallbackQueue.filter((x) => x.id !== it.id);
+          renderPromptQueueBar();
+          return;
+        }
         try {
           await apiFetch(`/api/chat/queue/${encodeURIComponent(it.id)}`, { method: 'DELETE' });
           await refreshPromptQueue();
@@ -2338,25 +2394,36 @@
 
     // If AGY is currently busy streaming on this screen, enqueue the follow-up prompt!
     if (state.isStreaming) {
+      const queuePayload = {
+        prompt,
+        conversationId: state.currentConvId || '',
+        runId: state.activeRunId || '',
+        model: els.selectModel.value,
+        mode: els.selectMode.value,
+        effort: els.selectEffort.value,
+        cwd: els.selectCwd.value,
+      };
       try {
         await apiFetch('/api/chat/queue', {
           method: 'POST',
-          body: {
-            prompt,
-            conversationId: state.currentConvId || '',
-            runId: state.activeRunId || '',
-            model: els.selectModel.value,
-            mode: els.selectMode.value,
-            effort: els.selectEffort.value,
-            cwd: els.selectCwd.value,
-          },
+          body: queuePayload,
         });
         els.promptInput.value = '';
         autoResizeTextarea();
         await refreshPromptQueue();
         showToast('⏳ Đã xếp vào hàng đợi — sẽ tự chạy tiếp ngay khi lượt hiện tại hoàn tất!', 'success');
       } catch (err) {
-        showToast('Không xếp được vào hàng đợi: ' + err.message, 'error');
+        if (String(err.message || '').includes('404')) {
+          // Server PM2 hasn't reloaded new routes yet — gracefully fall back to browser queue!
+          state.localFallbackQueue.push({ id: `lfq-${Date.now()}`, ...queuePayload });
+          els.promptInput.value = '';
+          autoResizeTextarea();
+          renderPromptQueueBar();
+          showToast('⏳ Đã xếp vào hàng đợi trên trình duyệt (Reload PM2 máy chủ để bật hàng đợi chạy ngầm)!', 'success');
+          checkBackendVersionMismatch();
+        } else {
+          showToast('Không xếp được vào hàng đợi: ' + err.message, 'error');
+        }
       }
       return;
     }
@@ -2407,17 +2474,80 @@
     }
   });
 
+  function markStoppedTemporarily(id) {
+    if (!id) return;
+    state.recentlyStoppedIds.add(id);
+    setTimeout(() => state.recentlyStoppedIds.delete(id), 12000);
+  }
+
   els.btnStop.addEventListener('click', async () => {
+    const rid = state.activeRunId;
+    const cid = state.currentConvId;
+    markStoppedTemporarily(rid);
+    markStoppedTemporarily(cid);
+
+    // 1. Unlock UI IMMEDIATELY (0ms) so user is never trapped in "waiting for AI" state!
+    state.detachedByNav = false;
+    state.streamAbortController?.abort();
+    setStreamingUi(false);
+    showToast('⏹ Đã dừng phiên chạy — bạn có thể gửi tin nhắn mới ngay.', 'info');
+
+    // 2. Kill & purge process/zombie run on Server Hub & PC Agent in background
     try {
       await apiFetch('/api/chat/stop', {
         method: 'POST',
-        body: { runId: state.activeRunId, conversationId: state.currentConvId },
+        body: { runId: rid || '', conversationId: cid || '', stopAll: !rid && !cid },
       });
     } catch {
       // ignore
     }
-    state.streamAbortController?.abort();
+    setTimeout(() => {
+      pollActiveRuns();
+      loadConversations();
+    }, 800);
   });
+
+  async function checkBackendVersionMismatch() {
+    if (!state.token || !state.isAdmin) return;
+    if ($('pm2-mismatch-banner')) return;
+    try {
+      const res = await fetch('/api/health', { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (data.version === FRONTEND_VERSION) return;
+
+      const bar = document.createElement('div');
+      bar.id = 'pm2-mismatch-banner';
+      bar.style.cssText =
+        'background:rgba(217,119,6,0.14);border-bottom:1px solid rgba(217,119,6,0.35);padding:8px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12.5px;';
+      bar.innerHTML = `
+        <span>⚠️ <strong>Máy chủ Web Portal vừa cập nhật code mới (v${FRONTEND_VERSION})</strong> nhưng tiến trình PM2 (<code>myai-agy</code>) chưa khởi động lại nên các API mới (Queue, Live PTY, Cron) sẽ báo 404.</span>
+        <button type="button" class="btn btn-primary btn-xs" id="btn-reload-portal-pm2">🔄 Khởi động lại PM2 ngay</button>
+      `;
+      const mainPanel = document.querySelector('.main-panel');
+      if (mainPanel) mainPanel.prepend(bar);
+
+      bar.querySelector('#btn-reload-portal-pm2').addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        btn.textContent = '⏳ Đang khởi động lại myai-agy...';
+        try {
+          await apiFetch('/api/system/exec', {
+            method: 'POST',
+            headers: { 'X-Agent-Id': 'local' },
+            body: { command: 'pm2 restart myai-agy' },
+          });
+          showToast('Đã gửi lệnh pm2 restart myai-agy! Trang sẽ tự tải lại sau 2 giây...', 'success');
+          setTimeout(() => window.location.reload(), 2200);
+        } catch (err) {
+          showToast('Lỗi restart PM2: ' + err.message, 'error');
+          btn.disabled = false;
+          btn.textContent = '🔄 Khởi động lại PM2 ngay';
+        }
+      });
+    } catch {
+      // ignore
+    }
+  }
 
   // ============================================================
   // Quick Terminal Drawer

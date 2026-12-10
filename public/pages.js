@@ -1128,6 +1128,24 @@
 
   if (pageType === 'server') {
     $('btn-srv-refresh')?.addEventListener('click', renderServerPage);
+    $('btn-srv-restart-pm2')?.addEventListener('click', async (e) => {
+      if (!confirm('Khởi động lại dịch vụ Web Portal (pm2 restart myai-agy) trên máy chủ trung tâm?')) return;
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        await apiFetch('/api/system/exec', {
+          method: 'POST',
+          headers: { 'X-Agent-Id': 'local' },
+          body: { command: 'pm2 restart myai-agy' },
+        });
+        showToast('Đang khởi động lại myai-agy (PM2)...', 'success');
+        setTimeout(() => renderServerPage(), 2200);
+      } catch (err) {
+        showToast('Lỗi restart PM2: ' + err.message, 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    });
     $('btn-srv-sync')?.addEventListener('click', async () => {
       try {
         const res = await apiFetch('/api/sync/pull', { method: 'POST' });

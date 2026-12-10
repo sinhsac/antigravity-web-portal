@@ -2,6 +2,19 @@
 
 Mọi thay đổi quan trọng của **Antigravity Web Portal & MyAI PC Agent** đều được ghi nhận tại đây và tự động đính kèm vào phần mô tả của **GitHub Releases**.
 
+## [v1.3.1] - 2026-12-10
+
+### 🐛 Sửa lỗi nghiêm trọng (Critical Bug Fixes)
+- **Xử lý dứt điểm lỗi treo trạng thái chờ AI sau `INTERRUPTED` hoặc khi bấm Dừng (`■`):**
+  - **Đồng bộ & thu dọn Zombie Run trên WebSocket Hub (`agentHub.js`):** Khi PC Agent khởi động lại hoặc kết nối lại với danh sách `activeRuns` không còn chứa phiên cũ (do bị `interrupted`), máy chủ tự động kết thúc ngay phiên treo thay vì giữ vô thời hạn sau khi xóa `graceTimer`.
+  - **Giải phóng toàn bộ cây tiến trình (`killpg` / `taskkill /T`) & Watchdog hậu `result`:** Cả `agent_core.py` (PC Agent) và `agyService.js` (Local Server) chạy `agy` trong process group riêng, tự động dọn tiến trình con giữ ống `stdout`/`stderr` sau 3 giây kể từ sự kiện `result`/`INTERRUPTED`, và leo thang `SIGTERM` → `SIGKILL` khi bấm Dừng.
+  - **Mở khóa nút Dừng (`■`) tức thì (0ms) trên giao diện Chat (`app.js`):** Cho phép nhập tin nhắn mới hoặc tạo cuộc trò chuyện mới ngay lập tức mà không bị kẹt hay tự nối lại vào phiên vừa hủy.
+- **Khắc phục lỗi `404` khi thêm vào Hàng đợi (`Prompt Queue`) sau khi `git pull`:**
+  - Bổ sung cơ chế `fs.watch` tự động reload tiến trình PM2 (`myai-agy`) khi `server.js` / `src/*.js` được cập nhật trên ổ đĩa (sau `git pull`) ngay khi máy chủ rảnh.
+  - Hiển thị thanh cảnh báo + nút **🔄 Khởi động lại PM2 ngay** 1 chạm cho Admin khi phát hiện phiên bản Frontend mới hơn Backend đang chạy trong RAM, kèm hàng đợi dự phòng ngay trên trình duyệt nếu PM2 chưa kịp reload.
+
+---
+
 ## [v1.3.0] - 2026-12-09
 
 ### 🚀 Tính năng mới nổi bật (New Features)

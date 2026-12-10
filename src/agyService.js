@@ -665,24 +665,55 @@ async function deleteConversation(conversationId, authToken) {
   return { deleted: true, id: conversationId };
 }
 
+function killChildTree(child, signalName) {
+  if (!child || child.exitCode !== null) return;
+  if (process.platform !== 'win32' && child.pid) {
+    try {
+      process.kill(-child.pid, signalName);
+      return;
+    } catch {
+      // fallback to direct child.kill
+    }
+  }
+  try {
+    child.kill(signalName);
+  } catch {
+    // ignore
+  }
+}
+
 function stopRunById(runId) {
   const run = activeRuns.get(runId);
   if (!run) return false;
   run.aborted = true;
-  try {
-    run.child.kill('SIGINT');
-    setTimeout(() => {
-      if (!run.child.killed) {
-        try {
-          run.child.kill('SIGTERM');
-        } catch {
-          // ignore
-        }
+  killChildTree(run.child, 'SIGINT');
+
+  setTimeout(() => {
+    if (!run.finished) killChildTree(run.child, 'SIGTERM');
+  }, 1000).unref?.();
+
+  setTimeout(() => {
+    if (!run.finished) {
+      killChildTree(run.child, 'SIGKILL');
+      try {
+        run.child.stdout?.destroy();
+        run.child.stderr?.destroy();
+      } catch {
+        // ignore
       }
-    }, 1500);
-  } catch {
-    // ignore
-  }
+      if (typeof run.forceFinalize === 'function') {
+        run.forceFinalize({
+          runId: run.runId,
+          conversationId: run.conversationId,
+          exitCode: 130,
+          signal: 'SIGKILL',
+          aborted: true,
+          stderr: 'Stopped by user',
+        });
+      }
+    }
+  }, 2200).unref?.();
+
   return true;
 }
 
@@ -782,10 +813,22 @@ function startChatRun(options) {
     throw new Error('conversationId không hợp lệ.');
   }
 
-  if (conversationId && getActiveConversationIds().has(conversationId)) {
-    const err = new Error('Cuộc trò chuyện này đang chạy ẩn một lượt khác. Vui lòng xem tiếp hoặc bấm Dừng.');
-    err.statusCode = 409;
-    throw err;
+  if (conversationId) {
+    for (const [rid, r] of Array.from(activeRuns.entries())) {
+      if (r.conversationId === conversationId) {
+        if (r.aborted || r.finished || r.child?.exitCode !== null) {
+          if (typeof r.forceFinalize === 'function') {
+            r.forceFinalize({ runId: rid, conversationId, exitCode: 130, aborted: true });
+          } else {
+            activeRuns.delete(rid);
+          }
+        } else {
+          const err = new Error('Cuộc trò chuyện này đang chạy ẩn một lượt khác. Vui lòng xem tiếp hoặc bấm Dừng (■).');
+          err.statusCode = 409;
+          throw err;
+        }
+      }
+    }
   }
 
   const resolvedCwd = path.resolve(String(cwd || config.defaultCwd));
@@ -827,6 +870,7 @@ function startChatRun(options) {
   const child = spawn(config.agyBin, args, {
     cwd: resolvedCwd,
     env: buildAgyEnv(),
+    detached: process.platform !== 'win32',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -918,6 +962,8 @@ function startChatRun(options) {
     });
   };
 
+  runState.forceFinalize = finalizeRun;
+
   const handleParsedLine = (parsed) => {
     const cid =
       parsed.conversation_id ||
@@ -947,8 +993,29 @@ function startChatRun(options) {
         if (su.thinking_delta) runState.lastStatusText = 'Đang suy luận...';
         if (su.text_delta) runState.lastStatusText = 'Đang trả lời...';
       }
-    } else if (parsed.event === 'result' && parsed.result?.response) {
-      runState.finalResponse = String(parsed.result.response);
+    } else if (parsed.event === 'result' && parsed.result) {
+      if (parsed.result.response) {
+        runState.finalResponse = String(parsed.result.response);
+      }
+      const st = String(parsed.result.status || '').toUpperCase();
+      if (st === 'INTERRUPTED' || st === 'CANCELLED') {
+        runState.interrupted = true;
+      }
+      // Guarantee run finalizes within 3s after final result even if a grandchild holds stdout/stderr pipe open
+      setTimeout(() => {
+        if (!runState.finished) {
+          killChildTree(child, 'SIGKILL');
+          finalizeRun({
+            runId,
+            conversationId: runState.conversationId,
+            exitCode: runState.interrupted ? 130 : 0,
+            signal: null,
+            aborted: runState.aborted,
+            interrupted: Boolean(runState.interrupted),
+            stderr: stderrBuf.slice(-2000),
+          });
+        }
+      }, 3000).unref?.();
     }
 
     emitRunEvent(runState, parsed.event || 'agy_event', parsed);
