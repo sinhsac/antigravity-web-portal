@@ -416,15 +416,30 @@
     return '💻';
   }
 
+  function platformTag(p, isLocal = false) {
+    if (isLocal) return '';
+    const s = String(p || '').toLowerCase();
+    if (s.includes('win')) return 'Win';
+    if (s.includes('darwin') || s.includes('mac')) return 'Mac';
+    if (s.includes('linux')) return 'Linux';
+    return 'PC';
+  }
+
+  function formatAgentOptionText(a) {
+    const dot = a.online ? '●' : '○';
+    const osTag = platformTag(a.platform, a.isLocal);
+    const meta = osTag ? ` · ${osTag}` : '';
+    const suffix = a.online ? (a.activeRuns ? ` (${a.activeRuns})` : '') : ' (offline)';
+    return `${dot} ${a.name}${meta}${suffix}`;
+  }
+
   function renderAgentSelectors() {
     const opts = state.agents.length
       ? state.agents
-          .map((a) => {
-            const ico = platformIcon(a.platform, a.isLocal);
-            const dot = a.online ? '🟢' : '⚪';
-            const suffix = a.online ? (a.activeRuns ? ` (${a.activeRuns} chạy)` : '') : ' (offline)';
-            return `<option value="${escapeHtml(a.id)}" ${!a.online ? 'disabled' : ''}>${dot} ${ico} ${escapeHtml(a.name)}${suffix}</option>`;
-          })
+          .map(
+            (a) =>
+              `<option value="${escapeHtml(a.id)}" ${!a.online ? 'disabled' : ''}>${escapeHtml(formatAgentOptionText(a))}</option>`
+          )
           .join('')
       : '<option value="">Chưa có PC Agent online</option>';
 
@@ -446,9 +461,8 @@
           btn.type = 'button';
           btn.className = `sheet-chip${a.id === state.currentAgentId ? ' active' : ''}`;
           btn.disabled = !a.online;
-          const ico = platformIcon(a.platform, a.isLocal);
-          const dot = a.online ? '🟢' : '⚪';
-          btn.textContent = `${dot} ${ico} ${a.name}${a.activeRuns ? ` (${a.activeRuns})` : ''}`;
+          const osTag = platformTag(a.platform, a.isLocal);
+          btn.innerHTML = `<span class="agent-dot ${a.online ? 'agent-dot-online' : 'agent-dot-offline'}"></span><span>${escapeHtml(a.name)}${a.activeRuns ? ` (${a.activeRuns})` : ''}</span>${osTag ? `<span class="agent-os-tag">${escapeHtml(osTag)}</span>` : ''}`;
           btn.addEventListener('click', () => {
             switchAgent(a.id);
             closeControlsSheet();
@@ -2853,12 +2867,11 @@
   function updateMobileMetaPill() {
     const curAgent = state.agents.find((a) => a.id === state.currentAgentId);
     const agentShort = curAgent ? curAgent.name : 'Local';
-    const agentIco = curAgent ? platformIcon(curAgent.platform, curAgent.isLocal) : '🖥';
     if (els.composerAgentLabel) {
-      els.composerAgentLabel.textContent = `${agentIco} ${agentShort}`;
+      els.composerAgentLabel.textContent = agentShort;
     }
     if (!els.mobileMetaText) return;
-    const agentTag = curAgent && !curAgent.isLocal ? `${agentIco} ${curAgent.name} • ` : '';
+    const agentTag = curAgent && !curAgent.isLocal ? `${curAgent.name} • ` : '';
     const modelOpt = els.selectModel.options[els.selectModel.selectedIndex];
     const modelName = (modelOpt ? modelOpt.textContent : els.selectModel.value || 'AGY')
       .replace(/\s*\([^)]+\)/, '')

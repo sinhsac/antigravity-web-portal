@@ -310,18 +310,56 @@ button, select, input, textarea {
 .agent-select {
   flex: 1;
   min-width: 0;
-  background: var(--bg-elevated);
+  height: 33px;
+  background-color: var(--bg-elevated);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 12px 12px;
   color: var(--text);
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  padding: 6px 9px;
+  border-radius: 9px;
+  padding: 5px 26px 5px 10px;
   font-size: 12.5px;
-  font-weight: 600;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
   font-family: inherit;
   outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color 0.14s, background-color 0.14s, box-shadow 0.14s;
 }
-.agent-select:focus { border-color: var(--primary); }
-.ctrl-agent { max-width: 175px; font-weight: 600; }
+.agent-select:hover { border-color: var(--primary); }
+.agent-select:focus { border-color: var(--primary); box-shadow: 0 0 0 2.5px var(--primary-soft); }
+.ctrl-agent {
+  min-width: 150px;
+  max-width: 245px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+.agent-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.agent-dot-online { background: var(--green); box-shadow: 0 0 0 2px var(--green-soft); }
+.agent-dot-offline { background: var(--border-strong); }
+.agent-os-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--bg-panel);
+  padding: 1px 5px;
+  border-radius: 5px;
+  margin-left: 2px;
+}
 
 .modal-tabs {
   display: flex;
@@ -741,18 +779,31 @@ button, select, input, textarea {
   color: var(--text-secondary);
 }
 .ctrl-select {
-  background: var(--bg);
+  background-color: var(--bg);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 12px 12px;
   color: var(--text);
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  padding: 6px 9px;
+  border-radius: 9px;
+  padding: 5px 25px 5px 10px;
+  height: 32px;
   font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
   font-family: inherit;
   outline: none;
-  max-width: 190px;
+  max-width: 215px;
+  -webkit-appearance: none;
+  appearance: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
 }
-.ctrl-select:focus { border-color: var(--primary); background: var(--bg-elevated); }
-.ctrl-cwd { font-family: var(--font-mono); max-width: 175px; }
+.ctrl-select:focus { border-color: var(--primary); background-color: var(--bg-elevated); }
+.ctrl-cwd { font-family: var(--font-mono); font-size: 12px; max-width: 195px; }
 
 .artifacts-bar {
   display: flex;
@@ -1998,9 +2049,18 @@ body.keyboard-open .composer-wrap {
   /* Crisp iOS-style flat white/dark canvas on mobile */
   .main-panel { background: var(--bg-elevated); }
 
-  /* Prevent iOS Safari auto-zoom on inputs/selects/textareas */
-  input, textarea, select {
+  /* Prevent iOS Safari auto-zoom on text inputs/textareas while keeping selectboxes crisp & sleek */
+  input, textarea {
     font-size: 16px !important;
+  }
+  .agent-select {
+    font-size: 13px !important;
+    height: 36px;
+    padding: 6px 26px 6px 10px;
+  }
+  .ctrl-select,
+  .ctrl-cwd {
+    font-size: 14px !important;
   }
 
   /* Tactile iOS press states & comfortable touch targets */

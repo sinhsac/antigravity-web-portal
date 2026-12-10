@@ -158,10 +158,12 @@
     if (sel) {
       sel.innerHTML = state.agents.length
         ? state.agents
-            .map(
-              (a) =>
-                `<option value="${escapeHtml(a.id)}" ${!a.online ? 'disabled' : ''}>${a.online ? '🟢' : '⚪'} ${platformIcon(a.platform, a.isLocal)} ${escapeHtml(a.name)}</option>`
-            )
+            .map((a) => {
+              const p = String(a.platform || '').toLowerCase();
+              const osTag = a.isLocal ? '' : (p.includes('win') ? ' · Win' : p.includes('mac') || p.includes('darwin') ? ' · Mac' : p.includes('linux') ? ' · Linux' : ' · PC');
+              const label = `${a.online ? '●' : '○'} ${a.name}${osTag}${a.online ? '' : ' (offline)'}`;
+              return `<option value="${escapeHtml(a.id)}" ${!a.online ? 'disabled' : ''}>${escapeHtml(label)}</option>`;
+            })
             .join('')
         : '<option value="">Chưa có máy online</option>';
       if (state.currentAgentId) sel.value = state.currentAgentId;
