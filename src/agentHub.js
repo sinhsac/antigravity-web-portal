@@ -308,6 +308,8 @@ async function startRemoteChatRun(agentId, options) {
     throw err;
   }
 
+  const conversationId = options.conversationId || null;
+
   // Clear any active runs already marked aborted/stale for this conversation before starting a new turn
   if (conversationId) {
     for (const r of Array.from(remoteRuns.values())) {
