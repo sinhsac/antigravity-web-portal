@@ -742,6 +742,59 @@ function proxyLocalHttp({ port, method = 'GET', path: targetPath = '/', headers 
   });
 }
 
+function getLocalShellHistory(limit = 200) {
+  const maxItems = Math.min(Math.max(Number(limit || 200), 10), 500);
+  const home = os.homedir();
+  const candidates = [
+    path.join(home, '.zsh_history'),
+    path.join(home, '.bash_history'),
+    path.join(home, '.sh_history'),
+  ];
+  const seen = new Set();
+  const commands = [];
+  const sources = [];
+
+  for (const file of candidates) {
+    if (!fs.existsSync(file)) continue;
+    try {
+      const stat = fs.statSync(file);
+      const maxRead = 512 * 1024;
+      const fd = fs.openSync(file, 'r');
+      let raw = '';
+      try {
+        const start = Math.max(0, stat.size - maxRead);
+        const len = stat.size - start;
+        const buf = Buffer.alloc(len);
+        fs.readSync(fd, buf, 0, len, start);
+        raw = buf.toString('utf8');
+      } finally {
+        fs.closeSync(fd);
+      }
+      sources.push(path.basename(file));
+      const lines = raw.split(/\r?\n/);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        let line = lines[i].trim();
+        if (!line) continue;
+        // Strip zsh extended history prefix `: 1700000000:0;cmd`
+        if (line.startsWith(': ')) {
+          const semi = line.indexOf(';');
+          if (semi >= 0) line = line.slice(semi + 1).trim();
+        }
+        if (!line || line.startsWith('#') || line.length > 1000) continue;
+        if (seen.has(line)) continue;
+        seen.add(line);
+        commands.push(line);
+        if (commands.length >= maxItems) break;
+      }
+    } catch {
+      // ignore unreadable history file
+    }
+    if (commands.length >= maxItems) break;
+  }
+
+  return { commands, sources };
+}
+
 module.exports = {
   saveUploadedFileChunk,
   buildZipBufferFromDir,
@@ -754,5 +807,6 @@ module.exports = {
   resizeLocalPty,
   closeLocalPtySession,
   subscribeLocalPty,
+  getLocalShellHistory,
   proxyLocalHttp,
 };

@@ -36,6 +36,7 @@ A self-hosted, mobile-first web chat and remote machine control portal for **Ant
   - Set `ALLOW_REMOTE_USERS=true` in `.env` to let other users sign in and control **only** their own paired PCs (strict owner isolation).
 - **Dedicated Full-Page File Manager (`/files`) & Mobile-First iOS Safari PWA**
   - **Standalone File Manager Page (`/files`)**: 2-pane IDE-style workspace on Desktop & native single-column Files app on iPhone Safari — supports **Local Server & Remote PC Agents**, clickable breadcrumbs, Workspaces & Quick Bookmarks, recursive search (`🔍 Tìm sâu`), **chunked multi-file Upload (up to 512MB)**, streaming Download, **Download Folder as `.zip` (`📦 Tải ZIP`)**, **built-in Git Status / Unified Diff / Commit & Push / Discard Studio (`🌿 Git`)**, **Create Folder / New File / Rename / Delete**, syntax-highlighted Code Viewer, inline **Image & Markdown Preview**, full **Code Editor (`Ctrl/Cmd+S`)**, embedded **Quick Shell**, and 1-click **"💬 Hỏi AGY"** jump to chat.
+  - **Dedicated Full-Screen Pro Terminal (`/terminal`)**: edge-to-edge multi-tab `xterm.js` Live PTY workspace with iPhone Safari `visualViewport` keyboard pinning, **sticky `CTRL` / `ALT` modifiers**, `TAB`, `ESC`, `HOME`/`END`, `PgUp`/`PgDn`, word-jump & auto-repeating arrow keys, quick mobile symbols, Zen fullscreen mode, and an interactive **Command History drawer** (`GET /api/terminal/history` reading `~/.bash_history`/`~/.zsh_history` + pinned favorites & 1-tap fill/run).
   - **Interactive Live PTY Web Terminal (`⚡ Live PTY` via `xterm.js`)** + Quick Command mode (`>_ Quick Cmd`) or inline `/sh <command>`, **System & AGY Quota Panel**, and **Agent Event Logs**.
   - Crisp light theme (with optional dark toggle), iOS Safari `visualViewport` keyboard pinning, swipe gestures, bottom sheets, and installable PWA (`manifest.webmanifest`).
 
@@ -234,6 +235,9 @@ antigravity-web-portal/
 │   ├── files.html                 # Dedicated full-page File Manager (/files)
 │   ├── files.js                   # File Explorer, Code/Image/MD Studio, Editor & Shell
 │   ├── files.css                  # Responsive Desktop + iOS Safari File Manager theme
+│   ├── terminal.html              # Dedicated full-screen Pro PTY Terminal (/terminal)
+│   ├── terminal.js                # Multi-tab xterm.js, sticky Ctrl/Alt, auto-repeat & History drawer
+│   ├── terminal.css               # Edge-to-edge terminal canvas + Blink/Termius mobile key deck
 │   ├── server.html                # Dedicated Server, PM2, AGY Quota & Cloud Services (/server)
 │   ├── agents.html                # Dedicated PC Agents, Keys, Event Logs & Webhooks (/agents, /notifications)
 │   ├── prompts.html               # Dedicated Quick Prompts Studio (/prompts)

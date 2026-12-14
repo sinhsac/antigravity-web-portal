@@ -115,6 +115,7 @@
       const k = a.dataset.nav;
       if (k === 'chat') a.href = `/${q}`;
       else if (k === 'files') a.href = `/files${q}`;
+      else if (k === 'terminal') a.href = `/terminal${q}`;
       else if (k === 'server') a.href = `/server${q}`;
       else if (k === 'agents') a.href = `/agents${q}`;
       else if (k === 'prompts') a.href = `/prompts${q}`;

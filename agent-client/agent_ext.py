@@ -885,3 +885,45 @@ def proxy_local_http(
         raise RuntimeError(f"Không có ứng dụng nào đang lắng nghe tại 127.0.0.1:{p} trên máy này.") from e
     finally:
         conn.close()
+
+
+def get_shell_history(limit: int = 200) -> Dict[str, Any]:
+    max_items = min(max(int(limit or 200), 10), 500)
+    home = Path.home()
+    candidates = [
+        home / ".zsh_history",
+        home / ".bash_history",
+        home / ".sh_history",
+    ]
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        candidates.append(Path(appdata) / "Microsoft" / "Windows" / "PowerShell" / "PSReadLine" / "ConsoleHost_history.txt")
+
+    seen = set()
+    commands: List[str] = []
+    sources: List[str] = []
+
+    for fp in candidates:
+        if not fp.exists() or not fp.is_file():
+            continue
+        try:
+            raw = fp.read_bytes()[-512 * 1024 :].decode("utf-8", errors="replace")
+            sources.append(fp.name)
+            for line in reversed(raw.splitlines()):
+                s = line.strip()
+                if not s:
+                    continue
+                if s.startswith(": ") and ";" in s:
+                    s = s.split(";", 1)[1].strip()
+                if not s or s.startswith("#") or len(s) > 1000 or s in seen:
+                    continue
+                seen.add(s)
+                commands.append(s)
+                if len(commands) >= max_items:
+                    break
+        except Exception:
+            continue
+        if len(commands) >= max_items:
+            break
+
+    return {"commands": commands, "sources": sources}

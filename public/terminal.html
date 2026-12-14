@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f17" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="MyAI Terminal" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>MyAI • Pro Live Terminal</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css" />
+  <link rel="stylesheet" href="/terminal.css?v=20261214-1" />
+</head>
+<body>
+  <div id="term-app" class="term-app">
+    <!-- FLOATING ZEN RESTORE PILL (visible only in Zen fullscreen mode) -->
+    <button id="btn-exit-zen" type="button" class="zen-exit-pill hidden" title="Hiện lại thanh công cụ">
+      ✕ Thanh công cụ
+    </button>
+
+    <!-- SLIM TOP BAR -->
+    <header id="term-topbar" class="term-topbar">
+      <div class="term-top-left">
+        <a id="btn-back-chat" href="/" class="t-icon-btn" title="Quay lại Chat">←</a>
+        <select id="term-agent-select" class="t-agent-select" title="Chọn máy chủ / PC Agent"></select>
+        <div id="term-tabs" class="term-tabs"></div>
+        <button id="btn-new-tab" type="button" class="t-icon-btn t-icon-btn-sm" title="Mở tab Terminal mới">＋</button>
+      </div>
+
+      <div class="term-top-right">
+        <span id="term-status-pill" class="t-status-pill t-status-connecting">● Kết nối...</span>
+        <button id="btn-font-dec" type="button" class="t-icon-btn t-icon-btn-sm t-desktop-only" title="Giảm cỡ chữ">A-</button>
+        <button id="btn-font-inc" type="button" class="t-icon-btn t-icon-btn-sm t-desktop-only" title="Tăng cỡ chữ">A+</button>
+        <button id="btn-toggle-cmdbar" type="button" class="t-icon-btn t-icon-btn-sm" title="Bật/tắt thanh gõ lệnh hỗ trợ mobile">⌨</button>
+        <button id="btn-toggle-history" type="button" class="t-btn t-btn-sm" title="Mở lịch sử lệnh &amp; lệnh ghim">📜 <span class="t-desktop-only">Lịch sử</span></button>
+        <button id="btn-reconnect-tab" type="button" class="t-icon-btn t-icon-btn-sm" title="Khởi tạo lại phiên PTY hiện tại">↻</button>
+        <button id="btn-toggle-zen" type="button" class="t-icon-btn t-icon-btn-sm" title="Chế độ toàn màn hình tối đa">⛶</button>
+      </div>
+    </header>
+
+    <!-- MAIN STAGE: XTERM CANVAS + SLIDE-OVER HISTORY DRAWER -->
+    <div class="term-stage">
+      <main class="term-canvas-wrap">
+        <div id="term-panes" class="term-panes"></div>
+      </main>
+
+      <!-- COMMAND HISTORY SIDE / BOTTOM DRAWER -->
+      <div id="hist-backdrop" class="hist-backdrop hidden"></div>
+      <aside id="hist-drawer" class="hist-drawer hidden">
+        <div class="hist-header">
+          <div class="hist-title-row">
+            <strong>📜 Lịch sử &amp; Lệnh nhanh</strong>
+            <div style="display:flex;gap:5px;align-items:center;">
+              <button id="btn-hist-refresh" type="button" class="t-icon-btn t-icon-btn-sm" title="Tải lại lịch sử từ máy">↻</button>
+              <button id="btn-hist-close" type="button" class="t-icon-btn t-icon-btn-sm" title="Đóng">✕</button>
+            </div>
+          </div>
+          <input id="hist-search" type="search" class="hist-search" placeholder="Tìm nhanh lệnh (VD: pm2, git, docker)..." autocomplete="off" spellcheck="false" />
+          <div class="hist-tabs">
+            <button type="button" class="hist-tab active" data-htab="all">Tất cả</button>
+            <button type="button" class="hist-tab" data-htab="pinned">⭐ Ghim</button>
+            <button type="button" class="hist-tab" data-htab="session">Gần đây</button>
+            <button type="button" class="hist-tab" data-htab="presets">⚡ Mẫu</button>
+          </div>
+        </div>
+        <div id="hist-list" class="hist-list">
+          <div class="hist-empty">Đang tải lịch sử lệnh...</div>
+        </div>
+        <div class="hist-footer">
+          <span id="hist-count" class="hist-muted">0 lệnh</span>
+          <span class="hist-muted">Chạm <b>↵</b> để điền • <b>▶</b> để chạy ngay</span>
+        </div>
+      </aside>
+    </div>
+
+    <!-- OPTIONAL MOBILE-FRIENDLY COMMAND INPUT HELPER -->
+    <form id="cmdbar-form" class="cmdbar hidden">
+      <span class="cmdbar-prompt">$</span>
+      <input id="cmdbar-input" type="text" placeholder="Gõ hoặc dán lệnh rồi bấm ↵ (↑↓ chọn lại)..." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
+      <button id="cmdbar-tab-btn" type="button" class="ck-btn ck-btn-compact" title="Gửi Tab tự hoàn thành">TAB</button>
+      <button id="cmdbar-send-btn" type="submit" class="ck-btn ck-btn-primary">↵</button>
+    </form>
+
+    <!-- PRO HARDWARE & MOBILE CONTROL KEY DECK (stays flush above iOS keyboard!) -->
+    <footer id="control-deck" class="control-deck">
+      <!-- Row 2 (Secondary: Ctrl shortcuts, Word jump, PgUp/PgDn, Symbols & Paste) -->
+      <div id="deck-row-extra" class="deck-row deck-row-extra hidden">
+        <button type="button" class="ck-btn ck-accent" data-seq="\x01" title="Ctrl+A (Về đầu dòng)">^A</button>
+        <button type="button" class="ck-btn ck-accent" data-seq="\x05" title="Ctrl+E (Về cuối dòng)">^E</button>
+        <button type="button" class="ck-btn ck-accent" data-seq="\x12" title="Ctrl+R (Tìm ngược lịch sử shell)">^R</button>
+        <button type="button" class="ck-btn ck-accent" data-seq="\x0c" title="Ctrl+L (Xóa màn hình)">^L</button>
+        <button type="button" class="ck-btn ck-accent" data-seq="\x15" title="Ctrl+U (Xóa tới đầu dòng)">^U</button>
+        <button type="button" class="ck-btn ck-accent" data-seq="\x0b" title="Ctrl+K (Xóa tới cuối dòng)">^K</button>
+        <button type="button" class="ck-btn ck-accent" data-seq="\x17" title="Ctrl+W (Xóa 1 từ)">^W</button>
+        <button type="button" class="ck-btn ck-warn" data-seq="\x04" title="Ctrl+D (EOF / Thoát)">^D</button>
+        <button type="button" class="ck-btn ck-warn" data-seq="\x1a" title="Ctrl+Z (Tạm dừng tiến trình)">^Z</button>
+        <span class="ck-sep"></span>
+        <button type="button" class="ck-btn" data-seq="\x1bb" data-repeat="1" title="Nhảy lùi 1 từ (Alt+B)">⇤Từ</button>
+        <button type="button" class="ck-btn" data-seq="\x1bf" data-repeat="1" title="Nhảy tiến 1 từ (Alt+F)">Từ⇥</button>
+        <button type="button" class="ck-btn" data-seq="\x1b[5~" data-repeat="1" title="Page Up">PgUp</button>
+        <button type="button" class="ck-btn" data-seq="\x1b[6~" data-repeat="1" title="Page Down">PgDn</button>
+        <button type="button" class="ck-btn" data-seq="\x1b[3~" data-repeat="1" title="Delete ký tự phải">DEL</button>
+        <span class="ck-sep"></span>
+        <button type="button" class="ck-btn ck-sym" data-raw="/">/</button>
+        <button type="button" class="ck-btn ck-sym" data-raw="-">-</button>
+        <button type="button" class="ck-btn ck-sym" data-raw="|">|</button>
+        <button type="button" class="ck-btn ck-sym" data-raw="~">~</button>
+        <button type="button" class="ck-btn ck-sym" data-raw="*">*</button>
+        <button type="button" class="ck-btn ck-sym" data-raw="&amp;">&amp;</button>
+        <button type="button" class="ck-btn ck-sym" data-raw="&gt;">&gt;</button>
+        <button type="button" class="ck-btn ck-sym" data-raw="$">$</button>
+        <button type="button" class="ck-btn ck-sym" data-raw="&quot;">&quot;</button>
+        <button type="button" class="ck-btn ck-sym" data-raw="'">'</button>
+        <button type="button" class="ck-btn ck-sym" data-raw=";">;</button>
+        <span class="ck-sep"></span>
+        <button id="btn-ck-paste" type="button" class="ck-btn ck-primary" title="Dán từ Clipboard vào Terminal">📋 Dán</button>
+        <button id="btn-ck-font-dec" type="button" class="ck-btn" title="Giảm cỡ chữ">A-</button>
+        <button id="btn-ck-font-inc" type="button" class="ck-btn" title="Tăng cỡ chữ">A+</button>
+      </div>
+
+      <!-- Row 1 (Primary: Always visible — ESC, TAB, CTRL sticky, ALT sticky, ^C, Arrows, HOME, END, Next/Prev) -->
+      <div class="deck-row deck-row-main">
+        <button type="button" class="ck-btn" data-seq="\x1b" title="Escape">ESC</button>
+        <button type="button" class="ck-btn ck-tab" data-seq="\t" title="Tab (tự động hoàn thành lệnh/file)">TAB</button>
+        <button id="btn-mod-ctrl" type="button" class="ck-btn ck-mod" title="Nhấn 1 lần cho phím tiếp theo, nhấn đúp để khóa Ctrl">CTRL</button>
+        <button id="btn-mod-alt" type="button" class="ck-btn ck-mod" title="Nhấn 1 lần cho Alt + phím tiếp theo">ALT</button>
+        <button type="button" class="ck-btn ck-danger" data-seq="\x03" title="Ctrl+C (Ngắt lệnh đang chạy)">^C</button>
+        <button type="button" class="ck-btn ck-nav" data-seq="\x1b[D" data-repeat="1" title="Sang trái (Prev)">←</button>
+        <button type="button" class="ck-btn ck-nav" data-seq="\x1b[B" data-repeat="1" title="Xuống / Lệnh sau (Next)">↓</button>
+        <button type="button" class="ck-btn ck-nav" data-seq="\x1b[A" data-repeat="1" title="Lên / Lệnh trước (Prev)">↑</button>
+        <button type="button" class="ck-btn ck-nav" data-seq="\x1b[C" data-repeat="1" title="Sang phải (Next)">→</button>
+        <button type="button" class="ck-btn" data-seq="\x1b[H" title="Home (Đầu dòng)">HOME</button>
+        <button type="button" class="ck-btn" data-seq="\x1b[F" title="End (Cuối dòng)">END</button>
+        <button id="btn-ck-more" type="button" class="ck-btn ck-more" title="Mở rộng phím Ctrl, PgUp/PgDn &amp; ký tự đặc biệt">⋯</button>
+      </div>
+    </footer>
+  </div>
+
+  <div id="term-toasts" class="term-toasts"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
+  <script src="/terminal.js?v=20261214-1"></script>
+</body>
+</html>

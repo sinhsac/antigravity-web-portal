@@ -397,6 +397,8 @@ class AgentWebSocketClient:
             )
         if method == "pty_close":
             return rt.pty_close(str(params.get("sessionId") or ""))
+        if method == "get_shell_history":
+            return rt.get_shell_history(limit=int(params.get("limit") or 200))
         if method == "proxy_http":
             return rt.proxy_local_http(params)
         raise ValueError(f"Unsupported RPC method: {method}")

@@ -1555,6 +1555,26 @@ app.post('/api/terminal/close', auth.requireAuth, async (req, res) => {
   }
 });
 
+app.get('/api/terminal/history', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  try {
+    const limit = Math.min(Math.max(Number(req.query.limit || 200), 10), 500);
+    if (target.type === 'remote') {
+      try {
+        const data = await agentHub.callRpc(target.id, 'get_shell_history', { limit }, 10000);
+        return res.json(data);
+      } catch {
+        // Older PC agent without get_shell_history RPC -> graceful empty list
+        return res.json({ commands: [], sources: [] });
+      }
+    }
+    res.json(systemExtService.getLocalShellHistory(limit));
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
 // ============================================================
 // Localhost HTTP Port Preview Tunnel (/preview/:agentId/:port/*)
 // ============================================================
@@ -1811,6 +1831,11 @@ app.get(['/agents', '/agents/*', '/notifications', '/notifications/*'], (_req, r
 app.get(['/prompts', '/prompts/*'], (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.sendFile(path.join(publicDir, 'prompts.html'));
+});
+
+app.get(['/terminal', '/terminal/*'], (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.sendFile(path.join(publicDir, 'terminal.html'));
 });
 
 app.get('*', (_req, res) => {

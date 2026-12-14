@@ -75,6 +75,7 @@
     convList: $('conv-list'),
     btnOpenSystem: $('btn-open-system'),
     btnOpenFiles: $('btn-open-files'),
+    btnOpenTerminalPage: $('btn-open-terminal-page'),
     btnCloudSync: $('btn-cloud-sync'),
     btnToggleTheme: $('btn-toggle-theme'),
     userAvatar: $('user-avatar'),
@@ -101,6 +102,7 @@
     btnSheetAgents: $('btn-sheet-agents'),
     btnSheetSystem: $('btn-sheet-system'),
     btnSheetFiles: $('btn-sheet-files'),
+    btnSheetTerminal: $('btn-sheet-terminal'),
     btnSheetTheme: $('btn-sheet-theme'),
     btnScrollBottom: $('btn-scroll-bottom'),
     btnComposerShell: $('btn-composer-shell'),
@@ -129,6 +131,8 @@
     terminalDrawer: $('terminal-drawer'),
     terminalCwdLabel: $('terminal-cwd-label'),
     xtermContainer: $('xterm-container'),
+    drawerPtyKeys: $('drawer-pty-keys'),
+    btnTermFullscreen: $('btn-term-fullscreen'),
     btnTermModePty: $('btn-term-mode-pty'),
     btnTermModeCmd: $('btn-term-mode-cmd'),
     btnPtyReconnect: $('btn-pty-reconnect'),
@@ -2773,6 +2777,7 @@
     els.btnPtyReconnect?.classList.toggle('hidden', state.termMode !== 'pty');
     document.querySelectorAll('.term-quick-chip').forEach((c) => c.classList.toggle('hidden', state.termMode !== 'cmd'));
     els.xtermContainer?.classList.toggle('hidden', state.termMode !== 'pty');
+    els.drawerPtyKeys?.classList.toggle('hidden', state.termMode !== 'pty');
     els.terminalOutput?.classList.toggle('hidden', state.termMode !== 'cmd');
     els.terminalForm?.classList.toggle('hidden', state.termMode !== 'cmd');
 
@@ -3026,6 +3031,31 @@
   els.btnSheetFiles?.addEventListener('click', () => {
     closeControlsSheet();
     openDedicatedPage('/files', { path: els.selectCwd?.value || '' });
+  });
+  els.btnSheetTerminal?.addEventListener('click', () => {
+    closeControlsSheet();
+    openDedicatedPage('/terminal', { cwd: els.selectCwd?.value || '' });
+  });
+  els.btnOpenTerminalPage?.addEventListener('click', () => {
+    closeMobileSidebar();
+    openDedicatedPage('/terminal', { cwd: els.selectCwd?.value || '' });
+  });
+  els.btnTermFullscreen?.addEventListener('click', () => {
+    openDedicatedPage('/terminal', { cwd: els.selectCwd?.value || '' });
+  });
+  document.querySelectorAll('#drawer-pty-keys .drawer-ck[data-pty-seq]').forEach((btn) => {
+    btn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (!state.ptySessionId) return;
+      const rawSeq = String(btn.dataset.ptySeq || '')
+        .replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+        .replace(/\\t/g, '\t');
+      apiFetch('/api/terminal/input', {
+        method: 'POST',
+        headers: state.ptyAgentId ? { 'X-Agent-Id': state.ptyAgentId } : {},
+        body: { sessionId: state.ptySessionId, dataBase64: encodeStrToBase64(rawSeq) },
+      }).catch(() => {});
+    });
   });
   els.btnSheetTheme?.addEventListener('click', () => {
     const cur = document.documentElement.getAttribute('data-theme') || 'light';

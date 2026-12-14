@@ -1372,6 +1372,9 @@ class AgentRuntime:
     def pty_close(self, session_id: str) -> Dict[str, Any]:
         return self.pty_mgr.close_session(session_id)
 
+    def get_shell_history(self, limit: int = 200) -> Dict[str, Any]:
+        return agent_ext.get_shell_history(limit=limit)
+
     def proxy_local_http(self, params: Dict[str, Any]) -> Dict[str, Any]:
         return agent_ext.proxy_local_http(
             port=int(params.get("port") or 0),
