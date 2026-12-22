@@ -76,6 +76,7 @@
     btnOpenSystem: $('btn-open-system'),
     btnOpenFiles: $('btn-open-files'),
     btnOpenTerminalPage: $('btn-open-terminal-page'),
+    btnOpenP2pSync: $('btn-open-p2psync'),
     btnCloudSync: $('btn-cloud-sync'),
     btnToggleTheme: $('btn-toggle-theme'),
     userAvatar: $('user-avatar'),
@@ -103,6 +104,7 @@
     btnSheetSystem: $('btn-sheet-system'),
     btnSheetFiles: $('btn-sheet-files'),
     btnSheetTerminal: $('btn-sheet-terminal'),
+    btnSheetP2pSync: $('btn-sheet-p2psync'),
     btnSheetTheme: $('btn-sheet-theme'),
     btnScrollBottom: $('btn-scroll-bottom'),
     btnComposerShell: $('btn-composer-shell'),
@@ -3039,6 +3041,14 @@
   els.btnOpenTerminalPage?.addEventListener('click', () => {
     closeMobileSidebar();
     openDedicatedPage('/terminal', { cwd: els.selectCwd?.value || '' });
+  });
+  els.btnOpenP2pSync?.addEventListener('click', () => {
+    closeMobileSidebar();
+    window.location.href = '/p2psync';
+  });
+  els.btnSheetP2pSync?.addEventListener('click', () => {
+    closeControlsSheet();
+    window.location.href = '/p2psync';
   });
   els.btnTermFullscreen?.addEventListener('click', () => {
     openDedicatedPage('/terminal', { cwd: els.selectCwd?.value || '' });

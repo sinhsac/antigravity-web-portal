@@ -34,6 +34,12 @@ const config = {
   dataDir: path.join(rootDir, 'data'),
   metaFile: path.join(rootDir, 'data', 'meta.json'),
   agentKeysFile: path.join(rootDir, 'data', 'agent_keys.json'),
+
+  // P2PSync local client settings
+  p2psyncBin: process.env.P2PSYNC_BIN || '/usr/local/bin/p2psync',
+  p2psyncDataDir: process.env.P2PSYNC_DATA_DIR || path.join(rootDir, 'data', 'p2psync'),
+  p2psyncFoldersDir: process.env.P2PSYNC_FOLDERS_DIR || path.join(rootDir, 'data', 'p2psync-folders'),
+  p2psyncDeviceName: process.env.P2PSYNC_DEVICE_NAME || `myai-${os.hostname()}`,
 };
 
 module.exports = config;

@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#ffffff" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="MyAI P2PSync" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>MyAI • P2PSync Visualizer &amp; Synced Folders</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link id="hljs-theme" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github.min.css" />
+  <link rel="stylesheet" href="/pages.css?v=20261222-1" />
+  <link rel="stylesheet" href="/p2psync.css?v=20261222-1" />
+</head>
+<body>
+  <header class="pg-header">
+    <div class="pg-header-top">
+      <div class="pg-header-left">
+        <a id="nav-back-chat" href="/" class="btn btn-ghost btn-xs">← Chat</a>
+        <div class="pg-brand">
+          <span class="pg-logo">P2P</span>
+          <span>MyAI P2PSync</span>
+        </div>
+      </div>
+      <div class="pg-header-right">
+        <span id="p2p-daemon-badge" class="pill pill-muted">● Đang tải...</span>
+        <button id="btn-p2p-daemon-toggle" type="button" class="btn btn-secondary btn-xs">▶ Bật Daemon</button>
+        <button id="btn-p2p-sync-all" type="button" class="btn btn-primary btn-xs">🔄 Sync ngay</button>
+        <button id="btn-p2p-theme" type="button" class="icon-btn" title="Đổi giao diện Sáng / Tối">🌙</button>
+      </div>
+    </div>
+    <nav class="pg-nav">
+      <a class="pg-nav-link" href="/">💬 Chat</a>
+      <a class="pg-nav-link" href="/files">📁 Files</a>
+      <a class="pg-nav-link" href="/terminal">&gt;_ Terminal</a>
+      <a class="pg-nav-link active" href="/p2psync">🔄 P2PSync</a>
+      <a class="pg-nav-link" href="/server">⚙ Server</a>
+      <a class="pg-nav-link" href="/agents">🤖 Agents &amp; 🔔</a>
+      <a class="pg-nav-link" href="/prompts">⚡ Prompts</a>
+    </nav>
+  </header>
+
+  <main class="pg-main">
+    <!-- VISUAL P2P TOPOLOGY & STATS -->
+    <section class="pg-card p2p-topo-card">
+      <div class="p2p-topo-head">
+        <div>
+          <h1 class="p2p-hero-title">🔄 P2PSync — Đồng bộ ngang hàng mã hóa (libp2p)</h1>
+          <p class="pg-subtitle">Kết nối trực tiếp với PC / Android / Server khác bằng <b>Folder ID</b> — duyệt, upload, download &amp; quản lý thư mục đồng bộ ngay trên web.</p>
+        </div>
+        <div class="p2p-hero-actions">
+          <button id="btn-open-join-modal" type="button" class="btn btn-primary btn-sm">🔗 Kết nối Folder ID</button>
+          <button id="btn-open-add-modal" type="button" class="btn btn-secondary btn-sm">＋ Tạo thư mục mới</button>
+          <button id="btn-p2p-refresh" type="button" class="icon-btn" title="Tải lại toàn bộ trạng thái">↻</button>
+        </div>
+      </div>
+
+      <!-- VISUAL TOPOLOGY DIAGRAM -->
+      <div class="p2p-topology">
+        <div class="topo-node topo-node-local">
+          <div class="topo-node-ico">🖥</div>
+          <div class="topo-node-body">
+            <div class="topo-node-title">
+              <span id="topo-device-name">myai-portal</span>
+              <span id="topo-daemon-dot" class="topo-dot topo-dot-off"></span>
+            </div>
+            <div id="topo-peer-id" class="topo-node-sub" title="Bấm để copy Peer ID">Peer ID: —</div>
+          </div>
+        </div>
+
+        <div id="topo-link-1" class="topo-link">
+          <div class="topo-line"></div>
+          <span class="topo-link-label">QUIC / Noise</span>
+        </div>
+
+        <div class="topo-node topo-node-relay" id="topo-relay-node" title="Bấm để kiểm tra kết nối WAN Server">
+          <div class="topo-node-ico">🌐</div>
+          <div class="topo-node-body">
+            <div class="topo-node-title">WAN Relay &amp; Discovery</div>
+            <div id="topo-wan-server" class="topo-node-sub">sync.hotrogiaiphapso.info:4001</div>
+          </div>
+        </div>
+
+        <div id="topo-link-2" class="topo-link">
+          <div class="topo-line"></div>
+          <span class="topo-link-label">BLAKE3 Token</span>
+        </div>
+
+        <div class="topo-node topo-node-peers" id="topo-peers-node">
+          <div class="topo-node-ico">📱</div>
+          <div class="topo-node-body">
+            <div class="topo-node-title"><span id="topo-peer-count">0</span> P2P Clients</div>
+            <div id="topo-peer-sub" class="topo-node-sub">Win / Mac / Linux / Android</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- SUMMARY METRICS -->
+      <div class="pg-grid-4">
+        <div class="stat-card">
+          <span class="stat-label">Thư mục đồng bộ</span>
+          <span id="stat-folders" class="stat-value">0</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">File đã lập chỉ mục</span>
+          <span id="stat-files" class="stat-value">0</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Tổng dung lượng</span>
+          <span id="stat-bytes" class="stat-value">0 B</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Peers tin cậy / Xung đột</span>
+          <span id="stat-peers-conf" class="stat-value">0 / 0</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- SUB-TABS -->
+    <div class="sub-tabs p2p-sub-tabs" role="tablist">
+      <button type="button" class="sub-tab active" data-p2ptab="folders">📂 Thư mục &amp; File</button>
+      <button type="button" class="sub-tab" data-p2ptab="peers">🌐 Peers &amp; Xung đột</button>
+      <button type="button" class="sub-tab" data-p2ptab="config">⚙ Cấu hình &amp; Logs</button>
+    </div>
+
+    <!-- TAB 1: FOLDERS + FILE BROWSER STUDIO -->
+    <section id="pane-folders" class="p2p-pane">
+      <div class="p2p-split">
+        <!-- LEFT: SYNCED FOLDERS LIST -->
+        <aside class="pg-card p2p-folders-col">
+          <div class="pg-card-head">
+            <h2 class="pg-card-title">Thư mục P2PSync</h2>
+            <div style="display:flex;gap:5px;">
+              <button id="btn-col-join" type="button" class="btn btn-primary btn-xs">🔗 Join ID</button>
+              <button id="btn-col-add" type="button" class="btn btn-secondary btn-xs">＋ Tạo</button>
+            </div>
+          </div>
+          <div id="p2p-folders-list" class="p2p-folders-list">
+            <div class="muted">Đang tải danh sách thư mục...</div>
+          </div>
+        </aside>
+
+        <!-- RIGHT: FILE EXPLORER INSIDE SELECTED FOLDER -->
+        <section class="pg-card p2p-explorer-col" id="p2p-dropzone">
+          <div id="p2p-drop-overlay" class="p2p-drop-overlay hidden">
+            <div class="p2p-drop-box">
+              <div style="font-size:30px;">⬆</div>
+              <strong>Thả file vào đây để Upload &amp; Đồng bộ P2P</strong>
+            </div>
+          </div>
+
+          <div id="p2p-explorer-empty" class="p2p-empty-state">
+            <div style="font-size:40px;opacity:0.7;">🔄</div>
+            <h3>Chưa chọn thư mục đồng bộ</h3>
+            <p class="muted" style="max-width:420px;">
+              Hãy <b>Tạo thư mục mới</b> (tự sinh Folder ID để chia sẻ cho máy khác) hoặc bấm <b>Kết nối Folder ID</b> để đồng bộ ngay với một P2PSync client đang chạy!
+            </p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+              <button id="btn-empty-join" type="button" class="btn btn-primary btn-sm">🔗 Kết nối bằng Folder ID</button>
+              <button id="btn-empty-add" type="button" class="btn btn-secondary btn-sm">＋ Tạo thư mục mới</button>
+            </div>
+          </div>
+
+          <div id="p2p-explorer-active" class="p2p-explorer-active hidden">
+            <!-- Selected folder header -->
+            <div class="p2p-exp-head">
+              <div class="p2p-exp-title">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <strong id="exp-folder-name" style="font-size:15.5px;">Folder</strong>
+                  <button id="btn-copy-folder-id" type="button" class="p2p-id-chip" title="Bấm để copy Folder ID chia sẻ cho máy khác">
+                    <span id="exp-folder-id-short">UUID</span> 📋
+                  </button>
+                </div>
+                <div id="exp-local-path" class="item-sub"></div>
+              </div>
+              <div class="p2p-exp-actions">
+                <input id="p2p-upload-input" type="file" multiple class="hidden" />
+                <button id="btn-exp-upload" type="button" class="btn btn-primary btn-xs">⬆ Upload</button>
+                <button id="btn-exp-mkdir" type="button" class="btn btn-secondary btn-xs">📁+ Thư mục con</button>
+                <button id="btn-exp-zip" type="button" class="btn btn-secondary btn-xs">📦 ZIP</button>
+                <button id="btn-exp-scan" type="button" class="btn btn-ghost btn-xs" title="Quét thay đổi cục bộ">🔍 Scan</button>
+                <button id="btn-exp-sync" type="button" class="btn btn-ghost btn-xs" title="Đồng bộ ngay thư mục này">🔄 Sync</button>
+              </div>
+            </div>
+
+            <!-- Upload progress bar -->
+            <div id="p2p-upload-progress" class="p2p-upload-progress hidden">
+              <div style="display:flex;justify-content:space-between;font-size:12px;">
+                <span id="p2p-upload-label">Đang tải lên...</span>
+                <span id="p2p-upload-pct">0%</span>
+              </div>
+              <div class="bar-track"><div id="p2p-upload-fill" class="bar-fill" style="width:0%"></div></div>
+            </div>
+
+            <!-- Breadcrumb & Filter -->
+            <div class="p2p-crumb-bar">
+              <button id="btn-exp-up" type="button" class="icon-btn p2p-icon-sm" title="Lên thư mục cha">⬆</button>
+              <div id="exp-breadcrumbs" class="p2p-breadcrumbs"></div>
+              <input id="exp-filter" type="search" class="p2p-filter-input" placeholder="Lọc file..." autocomplete="off" />
+              <button id="btn-exp-refresh" type="button" class="icon-btn p2p-icon-sm" title="Làm mới">↻</button>
+            </div>
+
+            <!-- File list -->
+            <div id="exp-file-list" class="p2p-file-list"></div>
+
+            <!-- Inline File Preview -->
+            <div id="exp-preview" class="p2p-preview hidden">
+              <div class="p2p-preview-head">
+                <strong id="exp-preview-name" style="font-family:var(--font-mono);font-size:12.5px;">file</strong>
+                <div style="display:flex;gap:5px;align-items:center;">
+                  <button id="btn-preview-copy" type="button" class="btn btn-ghost btn-xs">📋 Copy</button>
+                  <button id="btn-preview-download" type="button" class="btn btn-secondary btn-xs">⬇ Tải</button>
+                  <button id="btn-preview-close" type="button" class="icon-btn p2p-icon-sm">✕</button>
+                </div>
+              </div>
+              <div id="exp-preview-img-wrap" class="p2p-preview-img hidden">
+                <img id="exp-preview-img" alt="Preview" />
+              </div>
+              <pre id="exp-preview-code-wrap" class="p2p-preview-code"><code id="exp-preview-code"></code></pre>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- TAB 2: PEERS, CONFLICTS & EVENTS -->
+    <section id="pane-peers" class="p2p-pane hidden">
+      <div class="pg-grid-2" style="align-items:start;">
+        <div class="pg-card">
+          <div class="pg-card-head">
+            <h2 class="pg-card-title">🌐 Thiết bị Peer đã phát hiện</h2>
+          </div>
+          <div id="p2p-peers-list" class="item-list"></div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:14px;">
+          <div class="pg-card">
+            <h2 class="pg-card-title">⚠️ Xung đột chỉnh sửa (Conflicts)</h2>
+            <div id="p2p-conflicts-list" class="item-list"></div>
+          </div>
+
+          <div class="pg-card">
+            <h2 class="pg-card-title">🕒 Sự kiện đồng bộ gần nhất</h2>
+            <div id="p2p-events-list" class="item-list"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: CONFIG & DAEMON LOGS -->
+    <section id="pane-config" class="p2p-pane hidden">
+      <div class="pg-grid-2" style="align-items:start;">
+        <form id="p2p-config-form" class="pg-card pg-form">
+          <h2 class="pg-card-title">⚙ Cấu hình P2PSync Client &amp; WAN Server</h2>
+          <label class="field">
+            <span>WAN Coordinator / Relay Server (IP:PORT hoặc DOMAIN:PORT)</span>
+            <div style="display:flex;gap:6px;">
+              <input id="cfg-wan-server" type="text" placeholder="sync.hotrogiaiphapso.info:4001" style="flex:1;" />
+              <button id="btn-test-wan" type="button" class="btn btn-secondary btn-xs">📡 Test</button>
+            </div>
+          </label>
+          <label class="field">
+            <span>Tên thiết bị (Device Name)</span>
+            <input id="cfg-device-name" type="text" maxlength="64" placeholder="myai-portal" />
+          </label>
+          <label class="field">
+            <span>Chu kỳ quét &amp; đồng bộ nền (giây)</span>
+            <input id="cfg-interval" type="text" inputmode="numeric" value="15" />
+          </label>
+          <label class="check-row">
+            <input id="cfg-auto-trust" type="checkbox" checked />
+            <span>Tự động tin cậy Peer mới cùng Folder ID (<code>--auto-trust</code>)</span>
+          </label>
+          <label class="check-row">
+            <input id="cfg-auto-start" type="checkbox" checked />
+            <span>Tự động bật <code>p2psync daemon</code> khi máy chủ khởi động</span>
+          </label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+            <button type="submit" class="btn btn-primary btn-sm">💾 Lưu &amp; Áp dụng</button>
+            <button id="btn-reset-wan" type="button" class="btn btn-ghost btn-sm">↺ Về server mặc định</button>
+          </div>
+          <pre id="cfg-test-output" class="code-pre hidden"></pre>
+        </form>
+
+        <div class="pg-card">
+          <div class="pg-card-head">
+            <h2 class="pg-card-title">📜 Nhật ký P2PSync Daemon trực tiếp</h2>
+            <div style="display:flex;gap:5px;">
+              <button id="btn-daemon-restart" type="button" class="btn btn-secondary btn-xs">↻ Restart Daemon</button>
+              <button id="btn-logs-refresh" type="button" class="btn btn-ghost btn-xs">Tải lại</button>
+            </div>
+          </div>
+          <div id="p2p-daemon-logs" class="p2p-logs-box"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- DIALOG: ADD NEW FOLDER -->
+  <div id="dlg-add-folder" class="p2p-modal hidden">
+    <div class="p2p-modal-backdrop" data-close-modal="dlg-add-folder"></div>
+    <div class="p2p-modal-card">
+      <div class="p2p-modal-head">
+        <h3>＋ Tạo thư mục P2PSync mới</h3>
+        <button type="button" class="icon-btn p2p-icon-sm" data-close-modal="dlg-add-folder">✕</button>
+      </div>
+      <form id="form-add-folder" class="pg-form">
+        <p class="muted" style="margin:0;font-size:12.5px;">Tạo thư mục chia sẻ mới và tự sinh <b>Folder ID (UUID)</b> để các client P2PSync khác (Windows, Mac, Linux, Android) nhập vào kết nối.</p>
+        <label class="field">
+          <span>Tên thư mục chia sẻ *</span>
+          <input id="add-name" type="text" required maxlength="80" placeholder="VD: TaiLieuDuAn, ShareMobile..." />
+        </label>
+        <label class="field">
+          <span>Đường dẫn lưu trên máy chủ (để trống sẽ tự tạo)</span>
+          <input id="add-path" type="text" placeholder="Tự động: data/p2psync-folders/<tên>" />
+        </label>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="btn btn-ghost btn-sm" data-close-modal="dlg-add-folder">Hủy</button>
+          <button type="submit" class="btn btn-primary btn-sm">Tạo thư mục</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- DIALOG: JOIN EXISTING FOLDER BY FOLDER ID -->
+  <div id="dlg-join-folder" class="p2p-modal hidden">
+    <div class="p2p-modal-backdrop" data-close-modal="dlg-join-folder"></div>
+    <div class="p2p-modal-card">
+      <div class="p2p-modal-head">
+        <h3>🔗 Kết nối thư mục từ P2PSync Client khác</h3>
+        <button type="button" class="icon-btn p2p-icon-sm" data-close-modal="dlg-join-folder">✕</button>
+      </div>
+      <form id="form-join-folder" class="pg-form">
+        <p class="muted" style="margin:0;font-size:12.5px;">Dán <b>Folder ID (UUID)</b> từ ứng dụng P2PSync trên PC/Android khác. Hệ thống sẽ tự tìm Peer qua <code>sync.hotrogiaiphapso.info:4001</code> và đồng bộ hai chiều.</p>
+        <label class="field">
+          <span>Folder ID (UUID) *</span>
+          <input id="join-folder-id" type="text" required placeholder="VD: 550e8400-e29b-41d4-a716-446655440000" style="font-family:var(--font-mono);" />
+        </label>
+        <label class="field">
+          <span>Tên hiển thị thư mục *</span>
+          <input id="join-name" type="text" required maxlength="80" placeholder="VD: PC-Docs, Android-Photos..." />
+        </label>
+        <label class="field">
+          <span>Đường dẫn lưu cục bộ (tùy chọn)</span>
+          <input id="join-path" type="text" placeholder="Để trống để tự tạo trong data/p2psync-folders/" />
+        </label>
+        <div style="display:flex;gap:8px;justify-content:flex-end;">
+          <button type="button" class="btn btn-ghost btn-sm" data-close-modal="dlg-join-folder">Hủy</button>
+          <button type="submit" class="btn btn-primary btn-sm">🔗 Kết nối &amp; Đồng bộ</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="pg-toasts" class="pg-toasts"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/common.min.js"></script>
+  <script src="/p2psync.js?v=20261222-1"></script>
+</body>
+</html>

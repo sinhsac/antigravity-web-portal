@@ -18,6 +18,7 @@ const agentKeyStore = require('./src/agentKeyStore');
 const agentHub = require('./src/agentHub');
 const notifyService = require('./src/notifyService');
 const queueAndCron = require('./src/queueAndCronService');
+const p2psyncService = require('./src/p2psyncService');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -1795,6 +1796,203 @@ app.get('/api/system/file-search', auth.requireAuth, async (req, res) => {
 });
 
 // ============================================================
+// P2PSync Visualizer, Folder Manager & Peer Sync (/p2psync, Admin-Only)
+// ============================================================
+
+function requireP2PSyncAdmin(req, res, next) {
+  if (!auth.isAdminUser(req.user)) {
+    return res.status(403).json({ error: 'Chỉ tài khoản admin được phép sử dụng P2PSync trên máy chủ.' });
+  }
+  return next();
+}
+
+app.get('/api/p2psync/overview', auth.requireAuth, requireP2PSyncAdmin, async (_req, res) => {
+  try {
+    res.json(await p2psyncService.getOverview());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/p2psync/daemon', auth.requireAuth, requireP2PSyncAdmin, async (req, res) => {
+  try {
+    const action = String(req.body?.action || '').toLowerCase();
+    if (action === 'start') return res.json(p2psyncService.startDaemon());
+    if (action === 'stop') return res.json(await p2psyncService.stopDaemon());
+    if (action === 'restart') return res.json(await p2psyncService.restartDaemon());
+    return res.status(400).json({ error: 'action phải là start, stop hoặc restart.' });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/p2psync/sync', auth.requireAuth, requireP2PSyncAdmin, async (req, res) => {
+  try {
+    const folderId = String(req.body?.folderId || '').trim();
+    res.json(await p2psyncService.triggerSync(folderId));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/p2psync/config', auth.requireAuth, requireP2PSyncAdmin, async (req, res) => {
+  try {
+    res.json(await p2psyncService.updateConfig(req.body || {}));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/p2psync/config/test', auth.requireAuth, requireP2PSyncAdmin, async (req, res) => {
+  try {
+    res.json(await p2psyncService.testWanServer(String(req.body?.wanServer || '')));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/p2psync/folders/add', auth.requireAuth, requireP2PSyncAdmin, async (req, res) => {
+  try {
+    const { name, localPath } = req.body || {};
+    res.status(201).json(await p2psyncService.addFolder({ name, localPath }));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/p2psync/folders/join', auth.requireAuth, requireP2PSyncAdmin, async (req, res) => {
+  try {
+    const { folderId, name, localPath } = req.body || {};
+    res.status(201).json(await p2psyncService.joinFolder({ folderId, name, localPath }));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/p2psync/folders/:folderId', auth.requireAuth, requireP2PSyncAdmin, async (req, res) => {
+  try {
+    const deleteDiskFiles = req.query.deleteFiles === '1' || req.query.deleteFiles === 'true' || req.body?.deleteDiskFiles === true;
+    res.json(await p2psyncService.deleteFolder(req.params.folderId, { deleteDiskFiles }));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/p2psync/folders/:folderId/files', auth.requireAuth, requireP2PSyncAdmin, (req, res) => {
+  try {
+    const subpath = String(req.query.subpath || '');
+    res.json(p2psyncService.listFolderEntries(req.params.folderId, subpath));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/p2psync/folders/:folderId/preview', auth.requireAuth, requireP2PSyncAdmin, (req, res) => {
+  try {
+    const subpath = String(req.query.subpath || '');
+    res.json(p2psyncService.previewFolderFile(req.params.folderId, subpath));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/p2psync/folders/:folderId/download', auth.requireAuth, requireP2PSyncAdmin, (req, res) => {
+  try {
+    const subpath = String(req.query.subpath || '');
+    const file = p2psyncService.getDownloadTarget(req.params.folderId, subpath);
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Length', String(file.size));
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(file.filename)}"`);
+    fs.createReadStream(file.fullPath).pipe(res);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/p2psync/folders/:folderId/zip', auth.requireAuth, requireP2PSyncAdmin, (req, res) => {
+  try {
+    const subpath = String(req.query.subpath || '');
+    const zip = p2psyncService.buildFolderZip(req.params.folderId, subpath);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(zip.filename)}"`);
+    res.send(zip.buffer);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/p2psync/folders/:folderId/upload', auth.requireAuth, requireP2PSyncAdmin, (req, res) => {
+  try {
+    const { subpath, filename, dataBase64 } = req.body || {};
+    res.status(201).json(p2psyncService.uploadFileDirect(req.params.folderId, { subpath, filename, dataBase64 }));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/p2psync/folders/:folderId/upload-chunk', auth.requireAuth, requireP2PSyncAdmin, (req, res) => {
+  try {
+    const { uploadId, subpath, filename, chunkIndex, totalChunks, dataBase64 } = req.body || {};
+    res.status(201).json(
+      p2psyncService.uploadFileChunk(req.params.folderId, { uploadId, subpath, filename, chunkIndex, totalChunks, dataBase64 })
+    );
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/p2psync/folders/:folderId/mkdir', auth.requireAuth, requireP2PSyncAdmin, (req, res) => {
+  try {
+    const { subpath, name } = req.body || {};
+    res.status(201).json(p2psyncService.createSubfolder(req.params.folderId, { subpath, name }));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/p2psync/folders/:folderId/rename', auth.requireAuth, requireP2PSyncAdmin, (req, res) => {
+  try {
+    const { subpath, newName } = req.body || {};
+    res.json(p2psyncService.renameEntry(req.params.folderId, { subpath, newName }));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/p2psync/folders/:folderId/delete', auth.requireAuth, requireP2PSyncAdmin, (req, res) => {
+  try {
+    const { subpath } = req.body || {};
+    res.json(p2psyncService.deleteEntry(req.params.folderId, { subpath }));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/p2psync/folders/:folderId/scan', auth.requireAuth, requireP2PSyncAdmin, async (req, res) => {
+  try {
+    res.json(await p2psyncService.triggerScan(req.params.folderId));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/p2psync/peers/:deviceId/trust', auth.requireAuth, requireP2PSyncAdmin, async (req, res) => {
+  try {
+    res.json(await p2psyncService.setPeerTrust(req.params.deviceId, Boolean(req.body?.trusted)));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/p2psync/conflicts/:conflictId/resolve', auth.requireAuth, requireP2PSyncAdmin, async (req, res) => {
+  try {
+    res.json(await p2psyncService.resolveConflict(req.params.conflictId));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ============================================================
 // Static Frontend (Dedicated File Manager + Chat SPA)
 // ============================================================
 
@@ -1836,6 +2034,11 @@ app.get(['/prompts', '/prompts/*'], (_req, res) => {
 app.get(['/terminal', '/terminal/*'], (_req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.sendFile(path.join(publicDir, 'terminal.html'));
+});
+
+app.get(['/p2psync', '/p2psync/*'], (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.sendFile(path.join(publicDir, 'p2psync.html'));
 });
 
 app.get('*', (_req, res) => {
@@ -1880,6 +2083,7 @@ function setupBackendAutoReload() {
 const server = http.createServer(app);
 agentHub.attachWebSocketServer(server);
 queueAndCron.initQueueAndCronEngine();
+p2psyncService.initP2PSyncEngine();
 setupBackendAutoReload();
 
 server.listen(config.port, config.host, () => {
