@@ -79,6 +79,8 @@ def main() -> int:
         "pystray",
         "--hidden-import",
         "agent_ext",
+        "--hidden-import",
+        "media_guard",
     ]
 
     if sys.platform.startswith("win"):

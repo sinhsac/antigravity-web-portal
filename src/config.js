@@ -2,7 +2,7 @@
 
 const path = require('path');
 const os = require('os');
-require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+require('dotenv').config({ path: path.join(__dirname, '..', '.env'), override: true });
 
 const rootDir = path.join(__dirname, '..');
 

@@ -32,6 +32,8 @@ import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import media_guard
+
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 
@@ -345,12 +347,18 @@ class ChunkedTransferManager:
             shutil.move(str(part_path), str(out_path))
 
         self.events.log("info", "file_upload", f"Nhận xong file {final_name} ({cur_size} bytes, {total_chunks} chunks)")
-        return {
+        res: Dict[str, Any] = {
             "done": True,
             "path": str(out_path),
             "filename": final_name,
             "size": cur_size,
         }
+        if is_chat_attachment:
+            media_check = media_guard.inspect_file(out_path)
+            res["mediaCheck"] = media_check
+            if not media_check.get("ok", True):
+                self.events.log("warn", "media_guard_upload", f"File đính kèm chunk lỗi: {final_name} — {media_check.get('reason')}")
+        return res
 
     def read_chunk(self, file_path: str, offset: int = 0, length: int = 1048576) -> Dict[str, Any]:
         target = Path(file_path or "").expanduser().resolve()

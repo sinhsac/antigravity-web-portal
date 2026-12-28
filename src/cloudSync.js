@@ -2,8 +2,9 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const config = require('./config');
-const { callAuthApi } = require('./auth');
+const { callAuthApi, isAdminUser } = require('./auth');
 
 const SCHEMA_CONVERSATIONS = 'myai_conversations';
 const SCHEMA_PROMPTS = 'myai_quick_prompts';
@@ -40,41 +41,84 @@ const DEFAULT_META = {
   },
 };
 
+const DEFAULT_USER_META = {
+  conversations: {},
+  quickPrompts: [
+    {
+      id: 'pc-status',
+      label: 'Kiểm tra hệ thống PC',
+      prompt: 'Kiểm tra thông số máy hiện tại (CPU, RAM, ổ đĩa, thư mục làm việc) và tóm tắt ngắn gọn.',
+    },
+    {
+      id: 'pc-git',
+      label: 'Kiểm tra Git Status',
+      prompt: 'Kiểm tra git status và các thay đổi gần nhất trong thư mục làm việc hiện tại.',
+    },
+  ],
+  preferences: {
+    defaultModel: config.defaultModel,
+    defaultMode: config.defaultMode,
+    defaultEffort: config.defaultEffort,
+    defaultCwd: '',
+  },
+};
+
 function ensureDataDir() {
   if (!fs.existsSync(config.dataDir)) {
     fs.mkdirSync(config.dataDir, { recursive: true, mode: 0o750 });
   }
 }
 
-function loadLocalMeta() {
+function isNonAdminUser(user) {
+  return Boolean(user && typeof user === 'object' && !isAdminUser(user));
+}
+
+function getMetaFilePath(user = null) {
+  if (!isNonAdminUser(user)) {
+    return config.metaFile;
+  }
+  const uid = String(user.id || user.sub || user.username || 'user');
+  const hash = crypto.createHash('sha256').update(uid).digest('hex').slice(0, 24);
+  return path.join(config.dataDir, 'users', `meta-${hash}.json`);
+}
+
+function loadLocalMeta(user = null) {
   ensureDataDir();
-  if (!fs.existsSync(config.metaFile)) {
-    return structuredClone(DEFAULT_META);
+  const isUser = isNonAdminUser(user);
+  const filePath = getMetaFilePath(user);
+  const baseDefaults = isUser ? DEFAULT_USER_META : DEFAULT_META;
+  if (!fs.existsSync(filePath)) {
+    return structuredClone(baseDefaults);
   }
   try {
-    const raw = fs.readFileSync(config.metaFile, 'utf8');
+    const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw);
     return {
       conversations: parsed.conversations || {},
       quickPrompts: Array.isArray(parsed.quickPrompts) && parsed.quickPrompts.length
         ? parsed.quickPrompts
-        : structuredClone(DEFAULT_META.quickPrompts),
+        : structuredClone(baseDefaults.quickPrompts),
       preferences: {
-        ...DEFAULT_META.preferences,
+        ...baseDefaults.preferences,
         ...(parsed.preferences || {}),
       },
-      notifications: parsed.notifications || {},
+      notifications: isUser ? {} : (parsed.notifications || {}),
     };
   } catch {
-    return structuredClone(DEFAULT_META);
+    return structuredClone(baseDefaults);
   }
 }
 
-function saveLocalMeta(meta) {
+function saveLocalMeta(meta, user = null) {
   ensureDataDir();
-  const tmpFile = `${config.metaFile}.tmp`;
+  const filePath = getMetaFilePath(user);
+  const parentDir = path.dirname(filePath);
+  if (!fs.existsSync(parentDir)) {
+    fs.mkdirSync(parentDir, { recursive: true, mode: 0o750 });
+  }
+  const tmpFile = `${filePath}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(meta, null, 2), { mode: 0o640 });
-  fs.renameSync(tmpFile, config.metaFile);
+  fs.renameSync(tmpFile, filePath);
 }
 
 function getConversationMeta(conversationId) {
@@ -186,7 +230,7 @@ async function deleteConversationFromCloud(token, cloudDocId) {
   }
 }
 
-async function pullCloudMetadata(token) {
+async function pullCloudMetadata(token, user = null) {
   if (!config.enableCloudSync || !token) return { synced: 0 };
   try {
     const res = await callAuthApi(`/data/${SCHEMA_CONVERSATIONS}?limit=100&sort=updated_at&order=desc`, {
@@ -198,7 +242,7 @@ async function pullCloudMetadata(token) {
     const items = res.data?.items || res.data?.data || [];
     if (!Array.isArray(items)) return { synced: 0 };
 
-    const meta = loadLocalMeta();
+    const meta = loadLocalMeta(user);
     let synced = 0;
     for (const item of items) {
       const doc = item.data || item;
@@ -216,7 +260,7 @@ async function pullCloudMetadata(token) {
       };
       synced++;
     }
-    saveLocalMeta(meta);
+    saveLocalMeta(meta, user);
 
     // Also best-effort pull quickPrompts from MongoDB if present
     try {
@@ -230,7 +274,7 @@ async function pullCloudMetadata(token) {
         const doc = qpItems[0].data || qpItems[0];
         if (Array.isArray(doc.quick_prompts) && doc.quick_prompts.length > 0) {
           meta.quickPrompts = doc.quick_prompts;
-          saveLocalMeta(meta);
+          saveLocalMeta(meta, user);
         }
       }
     } catch {

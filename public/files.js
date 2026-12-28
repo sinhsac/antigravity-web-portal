@@ -1413,9 +1413,16 @@
     const paramPath = qp.get('path') || '';
 
     try {
-      await apiFetch('/api/auth/me');
+      const me = await apiFetch('/api/auth/me');
+      if (!me.isAdmin) {
+        document.querySelectorAll('a[href="/p2psync"]').forEach((el) => el.classList.add('hidden'));
+      }
       await loadAgents(paramAgent);
-      await loadSystemContext(paramPath);
+      if (state.currentAgentId) {
+        await loadSystemContext(paramPath);
+      } else {
+        showToast('Bạn chưa có PC Agent nào đang online. Hãy mở mục Agents & Keys để kết nối PC.', 'info');
+      }
     } catch (err) {
       showToast('Không thể khởi tạo File Manager: ' + err.message, 'error');
     }

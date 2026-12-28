@@ -31,11 +31,12 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import agent_ext
+import media_guard
 
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 
-AGENT_VERSION = "1.3.1"
+AGENT_VERSION = "1.3.2"
 GITHUB_RELEASES_API = "https://api.github.com/repos/sinhsac/antigravity-web-portal/releases/latest"
 GITHUB_RELEASES_PAGE = "https://github.com/sinhsac/antigravity-web-portal/releases/latest"
 
@@ -792,7 +793,10 @@ class AgentRuntime:
         mode = str(params.get("mode") or "dangerously-skip-permissions")
         effort = str(params.get("effort") or "")
 
-        cmd = [self.config.get("agy_bin") or detect_agy_bin(), "-p", prompt, "--output-format", "stream-json"]
+        # Layer 2: Pre-check any media file paths referenced in prompt so AGY knows if a file is corrupted
+        effective_prompt, precheck_bad = media_guard.build_prompt_media_guard(prompt, cwd=cwd_path)
+
+        cmd = [self.config.get("agy_bin") or detect_agy_bin(), "-p", effective_prompt, "--output-format", "stream-json"]
         if conv_id:
             cmd += ["--conversation", conv_id]
         if model and re.match(r"^[a-zA-Z0-9._-]+$", model):
@@ -846,10 +850,41 @@ class AgentRuntime:
             self._active_runs[run_id] = run_info
 
         self.events.log("info", "chat_start", f"AGY chạy trên {cwd_path.name}: \"{prompt[:65]}\"")
+        if precheck_bad:
+            summary = "; ".join(f"{Path(b['path']).name}: {b.get('reason')}" for b in precheck_bad[:3])
+            self.events.log("warn", "media_guard", f"Phát hiện file hỏng trước khi chạy AGY: {summary}")
+            self._record_and_emit_run_event(
+                run_info,
+                "media_guard_warning",
+                {
+                    "files": precheck_bad,
+                    "message": "🛡️ Media Guard đã phát hiện file hỏng/rỗng và tự động báo trước cho AGY né read_file:\n"
+                    + "\n".join(f"• {b['path']} — {b.get('reason')}" for b in precheck_bad[:5]),
+                },
+            )
 
         def pump() -> None:
             stderr_chunks: List[str] = []
             result_reaper_started = False
+            live_read_paths: List[str] = []
+            saw_media_400 = False
+
+            def _record_live_read_path(su: Dict[str, Any]) -> None:
+                if not isinstance(su, dict):
+                    return
+                tname = str(su.get("tool_name") or (su.get("tool_info") or {}).get("name") or "").lower()
+                if "read_file" not in tname:
+                    return
+                raw_params = (su.get("tool_info") or {}).get("parameters") or su.get("parameters") or su.get("arguments")
+                if isinstance(raw_params, str):
+                    try:
+                        raw_params = json.loads(raw_params)
+                    except Exception:
+                        raw_params = None
+                if isinstance(raw_params, dict):
+                    fp = raw_params.get("Path") or raw_params.get("path") or raw_params.get("file_path")
+                    if fp and isinstance(fp, str) and fp not in live_read_paths:
+                        live_read_paths.append(fp)
 
             def schedule_post_result_reap() -> None:
                 nonlocal result_reaper_started
@@ -865,12 +900,15 @@ class AgentRuntime:
                 threading.Thread(target=_reap_if_hung, daemon=True).start()
 
             def read_stderr() -> None:
+                nonlocal saw_media_400
                 if not proc.stderr:
                     return
                 try:
                     for line in proc.stderr:
                         clean = strip_ansi(line)
                         stderr_chunks.append(clean)
+                        if media_guard.is_media_400_error(clean):
+                            saw_media_400 = True
                         if clean.strip():
                             self._record_and_emit_run_event(run_info, "stderr", {"text": clean})
                 except Exception:
@@ -885,6 +923,8 @@ class AgentRuntime:
                         line = raw_line.strip()
                         if not line:
                             continue
+                        if media_guard.is_media_400_error(line):
+                            saw_media_400 = True
                         try:
                             parsed = json.loads(line)
                         except Exception:
@@ -900,9 +940,14 @@ class AgentRuntime:
                             run_info["conversationId"] = cid
 
                         ev_name = parsed.get("event") or "agy_event"
+                        if ev_name == "step_update":
+                            _record_live_read_path(parsed.get("step_update") or {})
                         self._record_and_emit_run_event(run_info, ev_name, parsed)
                         if ev_name == "result":
-                            res_status = str((parsed.get("result") or {}).get("status") or "").upper()
+                            res_obj = parsed.get("result") or {}
+                            res_status = str(res_obj.get("status") or "").upper()
+                            if media_guard.is_media_400_error(str(res_obj.get("response") or "") or str(res_obj.get("error") or "")):
+                                saw_media_400 = True
                             if res_status in ("INTERRUPTED", "CANCELLED"):
                                 run_info["interrupted"] = True
                             schedule_post_result_reap()
@@ -919,6 +964,21 @@ class AgentRuntime:
                     except Exception:
                         exit_code = 130
                 t_err.join(timeout=1.5)
+
+                # Layer 3: Automatic post-mortem diagnosis when 400 media corrupted/empty error occurs
+                if saw_media_400 and not run_info["aborted"]:
+                    try:
+                        diag = media_guard.diagnose_media_400(
+                            self._agy_data_dir(),
+                            run_info.get("conversationId") or "",
+                            prompt=prompt,
+                            cwd=cwd_path,
+                            live_read_paths=live_read_paths,
+                        )
+                        self.events.log("warn", "media_guard_400", diag.get("message", "")[:260])
+                        self._record_and_emit_run_event(run_info, "media_guard_diag", diag)
+                    except Exception:
+                        pass
                 done_payload = {
                     "runId": run_id,
                     "conversationId": run_info["conversationId"],
@@ -1197,7 +1257,13 @@ class AgentRuntime:
         out_path = dest_dir / final_name
         out_path.write_bytes(buf)
         self.events.log("info", "file_upload", f"Nhận file {final_name} ({len(buf)} bytes)")
-        return {"path": str(out_path), "filename": final_name, "size": len(buf), "savedAt": iso_now()}
+        res = {"path": str(out_path), "filename": final_name, "size": len(buf), "savedAt": iso_now()}
+        if is_chat_attachment:
+            media_check = media_guard.inspect_bytes(buf, final_name)
+            res["mediaCheck"] = media_check
+            if not media_check.get("ok", True):
+                self.events.log("warn", "media_guard_upload", f"File đính kèm lỗi: {final_name} — {media_check.get('reason')}")
+        return res
 
     def download_file(self, file_path: str) -> Dict[str, Any]:
         target = Path(file_path or "").expanduser().resolve()

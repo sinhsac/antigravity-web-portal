@@ -965,8 +965,12 @@
     try {
       await apiFetch('/api/auth/me');
       await loadAgents(paramAgent);
-      loadRemoteHistory();
-      await createTab({ cwd: state.initialCwd });
+      if (state.currentAgentId) {
+        loadRemoteHistory();
+        await createTab({ cwd: state.initialCwd });
+      } else {
+        showToast('Bạn chưa có PC Agent nào đang online. Hãy mở mục Agents & Keys để kết nối PC.', 'info');
+      }
     } catch (err) {
       showToast('Không thể khởi tạo Terminal: ' + err.message, 'error');
     }

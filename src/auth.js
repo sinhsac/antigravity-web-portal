@@ -112,7 +112,9 @@ async function verifyToken(token, { bypassCache = false } = {}) {
     return {
       valid: false,
       status: 403,
-      error: 'Truy cập bị từ chối: Hệ thống nội bộ chỉ cho phép duy nhất tài khoản quyền admin.',
+      error: config.allowRemoteUsers
+        ? 'Truy cập bị từ chối: Tài khoản của bạn chưa được kích hoạt hoặc đã bị khóa.'
+        : 'Truy cập bị từ chối: Hệ thống nội bộ chỉ cho phép duy nhất tài khoản quyền admin.',
     };
   }
 

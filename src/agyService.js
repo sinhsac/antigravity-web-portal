@@ -9,6 +9,7 @@ const { DatabaseSync } = require('node:sqlite');
 const config = require('./config');
 const cloudSync = require('./cloudSync');
 const notifyService = require('./notifyService');
+const mediaGuard = require('./mediaGuard');
 
 const CONVERSATION_ID_RE = /^[a-zA-Z0-9_-]{8,128}$/;
 const ALLOWED_MODES = new Set(['dangerously-skip-permissions', 'auto', 'accept-edits', 'plan']);
@@ -839,7 +840,10 @@ function startChatRun(options) {
   // Snapshot existing transcript lines BEFORE spawning agy (for clean re-attach without duplicates)
   const baseTranscriptLines = conversationId ? countTranscriptLines(conversationId) : 0;
 
-  const args = ['-p', String(prompt), '--output-format', 'stream-json'];
+  // Layer 2: Pre-check any media file paths mentioned in prompt so AGY knows if a file is corrupted
+  const { effectivePrompt, badFiles: precheckBad } = mediaGuard.buildPromptMediaGuard(String(prompt), resolvedCwd);
+
+  const args = ['-p', effectivePrompt, '--output-format', 'stream-json'];
 
   if (conversationId) {
     args.push('--conversation', conversationId);
@@ -902,8 +906,35 @@ function startChatRun(options) {
     startedAt: runState.startedAt,
   });
 
+  if (precheckBad.length > 0) {
+    emitRunEvent(runState, 'media_guard_warning', {
+      files: precheckBad,
+      message:
+        '🛡️ Media Guard đã phát hiện file hỏng/rỗng và tự động báo trước cho AGY né read_file:\n' +
+        precheckBad.slice(0, 5).map((b) => `• ${b.path} — ${b.reason}`).join('\n'),
+    });
+  }
+
   let stdoutBuf = '';
   let stderrBuf = '';
+  const liveReadPaths = [];
+  let sawMedia400 = false;
+
+  const recordLiveReadPath = (su) => {
+    if (!su || typeof su !== 'object') return;
+    const tname = String(su.tool_name || su.tool_info?.name || '').toLowerCase();
+    if (!tname.includes('read_file')) return;
+    let params = su.tool_info?.parameters || su.parameters || su.arguments;
+    if (typeof params === 'string') {
+      try { params = JSON.parse(params); } catch { params = null; }
+    }
+    if (params && typeof params === 'object') {
+      const fp = params.Path || params.path || params.file_path;
+      if (typeof fp === 'string' && fp && !liveReadPaths.includes(fp)) {
+        liveReadPaths.push(fp);
+      }
+    }
+  };
 
   const finalizeRun = (donePayload) => {
     if (runState.finished) return;
@@ -984,6 +1015,7 @@ function startChatRun(options) {
     } else if (parsed.event === 'step_update' && parsed.step_update) {
       const su = parsed.step_update;
       if (su.step_type === 'tool') {
+        recordLiveReadPath(su);
         runState.lastStatusText = summarizeToolStatusText(
           su.tool_name || su.tool_info?.name,
           su.tool_info?.parameters,
@@ -996,6 +1028,10 @@ function startChatRun(options) {
     } else if (parsed.event === 'result' && parsed.result) {
       if (parsed.result.response) {
         runState.finalResponse = String(parsed.result.response);
+        if (mediaGuard.isMedia400Error(runState.finalResponse)) sawMedia400 = true;
+      }
+      if (parsed.result.error && mediaGuard.isMedia400Error(parsed.result.error)) {
+        sawMedia400 = true;
       }
       const st = String(parsed.result.status || '').toUpperCase();
       if (st === 'INTERRUPTED' || st === 'CANCELLED') {
@@ -1028,6 +1064,7 @@ function startChatRun(options) {
       const line = stdoutBuf.slice(0, nlIndex).trim();
       stdoutBuf = stdoutBuf.slice(nlIndex + 1);
       if (!line) continue;
+      if (mediaGuard.isMedia400Error(line)) sawMedia400 = true;
 
       let parsed;
       try {
@@ -1043,6 +1080,7 @@ function startChatRun(options) {
   child.stderr.on('data', (chunk) => {
     const text = stripAnsiAndSpinners(chunk.toString('utf8'));
     stderrBuf += text;
+    if (mediaGuard.isMedia400Error(text)) sawMedia400 = true;
     if (text.trim()) {
       emitRunEvent(runState, 'stderr', { text });
     }
@@ -1064,6 +1102,20 @@ function startChatRun(options) {
     if (stdoutBuf.trim()) {
       try {
         handleParsedLine(JSON.parse(stdoutBuf.trim()));
+      } catch {
+        // ignore
+      }
+    }
+    if (sawMedia400 && !runState.aborted) {
+      try {
+        const diag = mediaGuard.diagnoseMedia400({
+          agyDataDir: config.agyDataDir,
+          conversationId: runState.conversationId || '',
+          prompt: String(prompt),
+          cwd: resolvedCwd,
+          liveReadPaths,
+        });
+        emitRunEvent(runState, 'media_guard_diag', diag);
       } catch {
         // ignore
       }

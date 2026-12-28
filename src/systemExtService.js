@@ -8,6 +8,7 @@ const zlib = require('zlib');
 const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 const config = require('./config');
+const mediaGuard = require('./mediaGuard');
 
 const MAX_CHUNK_BYTES = 2 * 1024 * 1024;          // 2 MB per chunk
 const MAX_UPLOAD_TOTAL_BYTES = 512 * 1024 * 1024; // 512 MB max upload
@@ -118,13 +119,17 @@ function saveUploadedFileChunk({
   const fullPath = path.join(dir, finalName);
   fs.renameSync(partPath, fullPath);
 
-  return {
+  const result = {
     done: true,
     path: fullPath,
     filename: finalName,
     size: curSize,
     savedAt: new Date().toISOString(),
   };
+  if (isChatAttachment) {
+    result.mediaCheck = mediaGuard.inspectFile(fullPath);
+  }
+  return result;
 }
 
 // ============================================================

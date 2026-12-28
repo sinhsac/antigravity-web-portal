@@ -34,13 +34,13 @@
 
       <div class="auth-badge">
         <span class="dot dot-green"></span>
-        <span>Xác thực Admin qua <strong>hotrogiaiphapso.info</strong></span>
+        <span id="login-auth-badge-text">Xác thực qua <strong>hotrogiaiphapso.info</strong></span>
       </div>
 
       <form id="login-form" class="login-form" autocomplete="on">
         <label class="field">
           <span>Tên đăng nhập</span>
-          <input id="login-username" name="username" type="text" required autocomplete="username" placeholder="admin" />
+          <input id="login-username" name="username" type="text" required autocomplete="username" placeholder="Tên đăng nhập" />
         </label>
         <label class="field">
           <span>Mật khẩu</span>
@@ -48,12 +48,12 @@
         </label>
         <div id="login-error" class="alert alert-error hidden"></div>
         <button id="login-submit" type="submit" class="btn btn-primary btn-block">
-          Đăng nhập vào máy chủ
+          Đăng nhập
         </button>
       </form>
 
-      <p class="login-note">
-        Hệ thống nội bộ — chỉ duy nhất tài khoản quyền <strong>admin</strong> trên <code>hotrogiaiphapso.info</code> được phép sử dụng.
+      <p id="login-note" class="login-note">
+        Đăng nhập bằng tài khoản <code>hotrogiaiphapso.info</code> — mỗi tài khoản chỉ nhìn thấy và điều khiển các PC Agent kết nối dưới tài khoản của chính mình.
       </p>
     </div>
   </div>
@@ -389,6 +389,6 @@
   <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/common.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
-  <script src="/app.js?v=20261222-1"></script>
+  <script src="/app.js?v=20261229-1"></script>
 </body>
 </html>

@@ -5,6 +5,7 @@ const path = require('path');
 const os = require('os');
 const { execFile, spawn } = require('child_process');
 const config = require('./config');
+const mediaGuard = require('./mediaGuard');
 
 function execCmd(bin, args, { cwd = config.defaultCwd, timeoutMs = 15000 } = {}) {
   return new Promise((resolve) => {
@@ -292,12 +293,16 @@ function saveUploadedFile({ targetDir, filename, dataBase64, isChatAttachment = 
   const finalName = isChatAttachment ? `${Date.now()}-${safeName}` : safeName;
   const fullPath = path.join(dir, finalName);
   fs.writeFileSync(fullPath, buf);
-  return {
+  const result = {
     path: fullPath,
     filename: finalName,
     size: buf.length,
     savedAt: new Date().toISOString(),
   };
+  if (isChatAttachment) {
+    result.mediaCheck = mediaGuard.inspectBuffer(buf, finalName);
+  }
+  return result;
 }
 
 function readFileForDownload(filePath) {

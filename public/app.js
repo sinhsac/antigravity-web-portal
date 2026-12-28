@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const FRONTEND_VERSION = '1.3.1';
+  const FRONTEND_VERSION = '1.3.2';
   const STORAGE_TOKEN_KEY = 'myai_jwt_token';
   const STORAGE_PREFS_KEY = 'myai_ui_prefs';
   const STORAGE_LAST_CONV_KEY = 'myai_last_conv_id';
@@ -376,9 +376,34 @@
   // Auth
   // ============================================================
 
+  function syncLoginPortalNotice() {
+    fetch('/api/health', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!data) return;
+        const badge = $('login-auth-badge-text');
+        const note = $('login-note');
+        if (data.allowRemoteUsers) {
+          if (badge) badge.innerHTML = 'Xác thực qua <strong>hotrogiaiphapso.info</strong> (Admin &amp; User)';
+          if (note) {
+            note.innerHTML =
+              'Đăng nhập bằng tài khoản <code>hotrogiaiphapso.info</code> — mỗi tài khoản chỉ nhìn thấy và điều khiển các PC Agent kết nối dưới tài khoản của chính mình.';
+          }
+        } else {
+          if (badge) badge.innerHTML = 'Xác thực Admin qua <strong>hotrogiaiphapso.info</strong>';
+          if (note) {
+            note.innerHTML =
+              'Hệ thống nội bộ — chỉ duy nhất tài khoản quyền <strong>admin</strong> trên <code>hotrogiaiphapso.info</code> được phép sử dụng.';
+          }
+        }
+      })
+      .catch(() => {});
+  }
+
   function showLogin(errorMsg = '') {
     els.appView.classList.add('hidden');
     els.loginView.classList.remove('hidden');
+    syncLoginPortalNotice();
     if (errorMsg) {
       els.loginError.textContent = errorMsg;
       els.loginError.classList.remove('hidden');
@@ -556,9 +581,13 @@
     els.appView.classList.remove('hidden');
 
     const u = state.user || {};
-    els.userName.textContent = u.username || 'admin';
-    els.userRole.textContent = `${u.role || 'admin'} • ${u.plan || 'pro'} • hotrogiaiphapso.info`;
-    els.userAvatar.textContent = (u.username || 'A').slice(0, 1).toUpperCase();
+    els.userName.textContent = u.username || 'user';
+    els.userRole.textContent = `${u.role || 'user'} • ${u.plan || 'free'} • hotrogiaiphapso.info`;
+    els.userAvatar.textContent = (u.username || 'U').slice(0, 1).toUpperCase();
+
+    // Hide admin-only navigation buttons for non-admin users
+    els.btnOpenP2pSync?.classList.toggle('hidden', !state.isAdmin);
+    els.btnSheetP2pSync?.classList.toggle('hidden', !state.isAdmin);
 
     const qp = new URLSearchParams(window.location.search);
     const paramAgent = qp.get('agent') || '';
@@ -2088,6 +2117,34 @@
           els.streamStatusText.textContent =
             payload.message || 'PC Agent đã kết nối lại — đang đồng bộ tiếp tiến trình AGY...';
           showToast('PC Agent đã kết nối lại thành công!', 'success');
+        } else if (eventName === 'media_guard_warning') {
+          const warnBox = document.createElement('div');
+          warnBox.className = 'alert alert-error';
+          warnBox.style.whiteSpace = 'pre-wrap';
+          warnBox.style.background = 'rgba(217,119,6,0.12)';
+          warnBox.style.borderColor = 'rgba(217,119,6,0.35)';
+          warnBox.style.color = 'inherit';
+          warnBox.textContent = payload.message || '🛡️ Media Guard phát hiện file hỏng/rỗng và đã cảnh báo AGY.';
+          blocksWrap.appendChild(warnBox);
+        } else if (eventName === 'media_guard_diag') {
+          blocksWrap.dataset.hasMediaDiag = '1';
+          const diagBox = document.createElement('div');
+          diagBox.className = 'alert alert-error';
+          diagBox.style.whiteSpace = 'pre-wrap';
+          diagBox.style.display = 'flex';
+          diagBox.style.flexDirection = 'column';
+          diagBox.style.gap = '8px';
+          const msgEl = document.createElement('div');
+          msgEl.textContent = payload.message || '🔍 Phát hiện file media bị rỗng/hỏng gây lỗi HTTP 400.';
+          diagBox.appendChild(msgEl);
+          const btnNew = document.createElement('button');
+          btnNew.type = 'button';
+          btnNew.className = 'btn btn-primary btn-xs';
+          btnNew.style.alignSelf = 'flex-start';
+          btnNew.textContent = '+ Mở cuộc trò chuyện mới';
+          btnNew.addEventListener('click', () => startNewChat({ updateUrl: 'push' }));
+          diagBox.appendChild(btnNew);
+          blocksWrap.appendChild(diagBox);
         } else if (eventName === 'error') {
           const errBox = document.createElement('div');
           errBox.className = 'alert alert-error';
@@ -2111,6 +2168,28 @@
             errBox.className = 'alert alert-error';
             errBox.textContent = payload.stderr;
             blocksWrap.appendChild(errBox);
+            if (
+              !blocksWrap.dataset.hasMediaDiag &&
+              String(payload.stderr).toLowerCase().includes('file or media data is empty, corrupted, or malformed')
+            ) {
+              const hint = document.createElement('div');
+              hint.className = 'alert alert-error';
+              hint.style.display = 'flex';
+              hint.style.flexDirection = 'column';
+              hint.style.gap = '8px';
+              const msgEl = document.createElement('div');
+              msgEl.textContent =
+                '🔍 Lỗi HTTP 400 do file ảnh/PDF/media rỗng hoặc hỏng trong phiên chat này. Hãy mở cuộc trò chuyện mới sạch lịch sử (và cập nhật PC Agent để tự động chỉ đích danh file hỏng).';
+              hint.appendChild(msgEl);
+              const btnNew = document.createElement('button');
+              btnNew.type = 'button';
+              btnNew.className = 'btn btn-primary btn-xs';
+              btnNew.style.alignSelf = 'flex-start';
+              btnNew.textContent = '+ Mở cuộc trò chuyện mới';
+              btnNew.addEventListener('click', () => startNewChat({ updateUrl: 'push' }));
+              hint.appendChild(btnNew);
+              blocksWrap.appendChild(hint);
+            }
           }
         }
       };
@@ -2384,6 +2463,61 @@
     });
   }
 
+  async function inspectBrowserAttachment(file) {
+    const name = String(file?.name || '');
+    const dot = name.lastIndexOf('.');
+    const ext = dot >= 0 ? name.slice(dot).toLowerCase() : '';
+    if (!file || file.size === 0) {
+      return { ok: false, reason: 'File rỗng (0 bytes).' };
+    }
+    const headBuf = new Uint8Array(await file.slice(0, 2048).arrayBuffer());
+    const allZero = headBuf.length > 0 && headBuf.subarray(0, Math.min(headBuf.length, 64)).every((b) => b === 0);
+    if (allZero) {
+      return { ok: false, reason: 'File toàn byte 0 (dữ liệu bị hỏng).' };
+    }
+    const startsWithBytes = (arr) => arr.length <= headBuf.length && arr.every((v, i) => headBuf[i] === v);
+    const ascii = (start, len) => String.fromCharCode(...headBuf.subarray(start, start + len));
+
+    if (['.bmp', '.ico', '.tif', '.tiff'].includes(ext)) {
+      return { ok: false, reason: `Định dạng ảnh ${ext} không được AGY hỗ trợ trực tiếp (hãy đổi sang PNG/JPG).` };
+    }
+    if (ext === '.png' && !startsWithBytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+      return { ok: false, reason: 'Đuôi .png nhưng header thực tế không phải ảnh PNG hợp lệ.' };
+    }
+    if ((ext === '.jpg' || ext === '.jpeg') && !startsWithBytes([0xff, 0xd8, 0xff])) {
+      return { ok: false, reason: `Đuôi ${ext} nhưng header thực tế không phải ảnh JPEG hợp lệ.` };
+    }
+    if (ext === '.webp' && !(ascii(0, 4) === 'RIFF' && ascii(8, 4) === 'WEBP')) {
+      return { ok: false, reason: 'Đuôi .webp nhưng header không hợp lệ.' };
+    }
+    if (ext === '.pdf') {
+      const textHead = new TextDecoder('latin1').decode(headBuf.subarray(0, 1024));
+      if (!textHead.includes('%PDF-') || file.size < 64) {
+        return { ok: false, reason: 'Đuôi .pdf nhưng thiếu header %PDF- hợp lệ.' };
+      }
+    }
+    if (['.docx', '.xlsx', '.pptx', '.odt', '.odp', '.ods'].includes(ext)) {
+      if (startsWithBytes([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) {
+        return { ok: false, reason: `File ${ext} đang bị mã hóa/đặt mật khẩu (OLE2) nên AGY không đọc được trực tiếp.` };
+      }
+      if (!startsWithBytes([0x50, 0x4b, 0x03, 0x04])) {
+        return { ok: false, reason: `Đuôi ${ext} nhưng không phải cấu trúc ZIP/Office hợp lệ.` };
+      }
+    }
+    if (['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext) && typeof createImageBitmap === 'function') {
+      try {
+        const bmp = await createImageBitmap(file);
+        const w = bmp.width;
+        const h = bmp.height;
+        bmp.close?.();
+        if (!w || !h) return { ok: false, reason: 'Ảnh có kích thước 0x0 không hợp lệ.' };
+      } catch {
+        return { ok: false, reason: 'Trình duyệt không giải mã được ảnh (dữ liệu ảnh bị hỏng/cắt cụt).' };
+      }
+    }
+    return { ok: true, reason: '' };
+  }
+
   async function sendPrompt() {
     let prompt = els.promptInput.value.trim();
     if (!prompt && !state.pendingFiles.length) return;
@@ -2392,16 +2526,32 @@
     if (state.pendingFiles.length > 0) {
       const filesToUpload = state.pendingFiles.slice();
       els.btnSend.disabled = true;
-      showToast(`Đang tải ${filesToUpload.length} file đính kèm lên máy...`, 'info');
-      const uploadedPaths = [];
+      showToast(`Đang kiểm tra & tải ${filesToUpload.length} file đính kèm...`, 'info');
+      const attachNotes = [];
       try {
         for (const file of filesToUpload) {
+          const localCheck = await inspectBrowserAttachment(file);
+          if (!localCheck.ok) {
+            showToast(`⚠️ File "${file.name}" bị lỗi (${localCheck.reason}) — đã báo cho AGY né read_file.`, 'error');
+            attachNotes.push(
+              `[CẢNH BÁO FILE HỎNG: File đính kèm "${file.name}" (${file.size} bytes) bị lỗi: ${localCheck.reason} KHÔNG gọi tool read_file vào file này vì sẽ gây lỗi HTTP 400 INVALID_ARGUMENT; hãy báo ngay cho người dùng biết file này bị hỏng.]`
+            );
+            continue;
+          }
           const up = await uploadChatAttachmentSmart(file, els.selectCwd.value);
-          uploadedPaths.push(up.path);
+          if (up?.mediaCheck && up.mediaCheck.ok === false) {
+            const reason = up.mediaCheck.reason || 'File media rỗng hoặc hỏng định dạng.';
+            showToast(`⚠️ File "${file.name}" bị lỗi (${reason}) — đã báo cho AGY né read_file.`, 'error');
+            attachNotes.push(
+              `[CẢNH BÁO FILE HỎNG: File đính kèm "${up.path}" (${up.size ?? file.size} bytes) bị lỗi: ${reason} KHÔNG gọi tool read_file vào file này vì sẽ gây lỗi HTTP 400 INVALID_ARGUMENT; hãy báo ngay cho người dùng biết file này bị hỏng.]`
+            );
+          } else {
+            attachNotes.push(`[Đính kèm file/ảnh trên máy để đọc/xem: ${up.path}]`);
+          }
         }
         state.pendingFiles = [];
         renderPendingAttachments();
-        const attachNote = uploadedPaths.map((p) => `[Đính kèm file/ảnh trên máy để đọc/xem: ${p}]`).join('\n');
+        const attachNote = attachNotes.join('\n');
         prompt = prompt ? `${prompt}\n\n${attachNote}` : `Hãy đọc và phân tích các file đính kèm sau:\n${attachNote}`;
       } catch (err) {
         els.btnSend.disabled = false;

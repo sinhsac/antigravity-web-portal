@@ -2,6 +2,20 @@
 
 Mọi thay đổi quan trọng của **Antigravity Web Portal & MyAI PC Agent** đều được ghi nhận tại đây và tự động đính kèm vào phần mô tả của **GitHub Releases**.
 
+## [v1.3.2] - 2026-12-29
+
+### 🛡️ Media Guard 3 Lớp (Chống & Truy vết lỗi HTTP 400 Media trên Windows/Mac/Linux)
+- **Lớp 1 — Kiểm tra file ngay khi đính kèm / upload (`app.js`, `media_guard.py`, `mediaGuard.js`):** Tự động kiểm tra dung lượng `0 byte`, kiểm tra `magic bytes` thật (PNG, JPEG, WEBP, GIF, HEIC, PDF, DOCX/XLSX/PPTX, MP3/WAV/MP4/WEBM), phát hiện file Office khóa tạm (`~$...`) hoặc mã hóa OLE2, phát hiện ảnh hỏng/cắt cụt (bằng `createImageBitmap` trên trình duyệt và Pillow `Image.verify()/load()` trên Agent). Nếu phát hiện file lỗi, hệ thống báo ngay trên UI và tự động chèn cảnh báo vào prompt để AGY không gọi `read_file` làm hỏng cuộc trò chuyện.
+- **Lớp 2 — Quét sẵn đường dẫn file media trong prompt trước khi chạy `agy`:** Tự kiểm tra các file ảnh/tài liệu trên ổ đĩa được nhắc tới trong prompt; nếu file bị rỗng, hỏng hoặc đang bị phần mềm khác khóa (`PermissionError` trên Windows), tự động gắn `[SYSTEM MEDIA GUARD]` cảnh báo trước cho AGY.
+- **Lớp 3 — Tự động truy vết khi dính lỗi `400 INVALID_ARGUMENT`:** Khi `agy` trả về lỗi `Unable to process input: the file or media data is empty, corrupted, or malformed`, Agent tự động đối chiếu các lệnh `read_file` gần nhất + `transcript.jsonl`, chỉ đích danh file nghi gây lỗi kèm lý do cụ thể và nút **+ Mở cuộc trò chuyện mới** ngay trong khung chat.
+
+### 👥 Hỗ trợ đa tài khoản `user` ngang hàng & Cô lập hoàn toàn
+- **Hỗ trợ tài khoản quyền `user` từ `hotrogiaiphapso.info` (`ALLOW_REMOTE_USERS=true`):** Cho phép tài khoản `user` đăng nhập Web Portal, tự ghép nối PC Agent và tạo/thu hồi Agent Key riêng.
+- **Cô lập ngang hàng theo đúng chủ sở hữu:** Mọi tài khoản (`admin` hay `user`) chỉ nhìn thấy và điều khiển các Remote PC Agent, Agent Key, Event Logs, Prompt Queue và Scheduled Cron thuộc về chính tài khoản của mình.
+- **Tách riêng metadata người dùng (`data/users/meta-<hash>.json`)** và ẩn các mục quản trị VPS (`P2PSync`, `Thông báo/Webhooks`, `Restart PM2`) trên giao diện đối với tài khoản `user`.
+
+---
+
 ## [v1.3.1] - 2026-12-10
 
 ### 🐛 Sửa lỗi nghiêm trọng (Critical Bug Fixes)

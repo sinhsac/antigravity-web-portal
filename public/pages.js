@@ -315,7 +315,8 @@
   // ============================================================
 
   function setAgentsTab(tab, pushUrl = true) {
-    const valid = ['agents', 'preview', 'keys', 'logs', 'notify'].includes(tab) ? tab : 'agents';
+    let valid = ['agents', 'preview', 'keys', 'logs', 'notify'].includes(tab) ? tab : 'agents';
+    if (valid === 'notify' && !state.isAdmin) valid = 'agents';
     state.activeTab = valid;
     document.querySelectorAll('.sub-tab[data-tab]').forEach((b) => {
       b.classList.toggle('active', b.dataset.tab === valid);
@@ -1241,6 +1242,14 @@
       const me = await apiFetch('/api/auth/me');
       state.user = me.user;
       state.isAdmin = Boolean(me.isAdmin);
+
+      // Hide admin-only UI elements for regular user accounts
+      if (!state.isAdmin) {
+        document.querySelectorAll('a[href="/p2psync"]').forEach((el) => el.classList.add('hidden'));
+        document.querySelectorAll('.sub-tab[data-tab="notify"]').forEach((el) => el.classList.add('hidden'));
+        $('btn-srv-restart-pm2')?.classList.add('hidden');
+      }
+
       await loadAgents(paramAgent);
 
       if (pageType === 'server') {

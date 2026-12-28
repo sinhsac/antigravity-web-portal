@@ -47,11 +47,9 @@ function recordEvent({ level = 'info', agentId = null, agentName = '', ownerUser
 
 function getEventsForUser(user, { agentId = '', limit = 100 } = {}) {
   const uid = String(user.id || user.sub || user.username);
-  const isAdmin = String(user.role || '').toLowerCase() === 'admin';
   const filtered = eventLogs.filter((e) => {
-    if (!isAdmin && e.ownerUserId && e.ownerUserId !== uid && e.ownerUsername !== user.username) {
-      return false;
-    }
+    if (!e.ownerUserId && !e.ownerUsername) return false;
+    if (e.ownerUserId !== uid && e.ownerUsername !== user.username) return false;
     if (agentId && e.agentId !== agentId) return false;
     return true;
   });
@@ -78,7 +76,9 @@ function emitRemoteRunEvent(runState, eventName, payload) {
     runState.events.length < MAX_BUFFERED_EVENTS ||
     eventName === 'done' ||
     eventName === 'result' ||
-    eventName === 'error'
+    eventName === 'error' ||
+    eventName === 'media_guard_warning' ||
+    eventName === 'media_guard_diag'
   ) {
     runState.events.push(entry);
   }
@@ -182,9 +182,7 @@ function listActiveRemoteRuns(agentId = null) {
 
 function canUserAccessAgent(agent, user) {
   if (!agent || !user) return false;
-  const isAdmin = String(user.role || '').toLowerCase() === 'admin';
   const uid = String(user.id || user.sub || user.username);
-  if (isAdmin) return true;
   return agent.ownerUserId === uid || agent.ownerUsername === user.username;
 }
 
@@ -572,15 +570,17 @@ function handleAgentMessage(agent, msg) {
         message: `Kết thúc phiên chat (exit ${payload.exitCode ?? 0}${payload.aborted ? ', đã dừng' : ''})`,
       });
       const durationSec = (Date.now() - new Date(runState.startedAt).getTime()) / 1000;
-      notifyService.notifyRunFinished({
-        agentName: agent.name,
-        conversationId: runState.conversationId,
-        prompt: runState.prompt,
-        responsePreview: runState.finalResponse || payload.stderr || '',
-        exitCode: payload.exitCode,
-        aborted: payload.aborted,
-        durationSec,
-      });
+      if (agent.ownerRole === 'admin') {
+        notifyService.notifyRunFinished({
+          agentName: agent.name,
+          conversationId: runState.conversationId,
+          prompt: runState.prompt,
+          responsePreview: runState.finalResponse || payload.stderr || '',
+          exitCode: payload.exitCode,
+          aborted: payload.aborted,
+          durationSec,
+        });
+      }
       finalizeRemoteRun(runState, payload);
       return;
     }

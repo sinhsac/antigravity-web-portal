@@ -107,9 +107,8 @@ function createKey({ name, user, authToken = null }) {
 function listKeysForUser(user) {
   const store = loadStore();
   const uid = String(user.id || user.sub || user.username);
-  const isAdmin = String(user.role || '').toLowerCase() === 'admin';
   return store.keys
-    .filter((k) => !k.revoked && (isAdmin || k.ownerUserId === uid || k.ownerUsername === user.username))
+    .filter((k) => !k.revoked && (k.ownerUserId === uid || k.ownerUsername === user.username))
     .map(sanitizeKeyForClient);
 }
 
@@ -152,10 +151,9 @@ function updateKeyAgentInfo(keyId, agentInfo) {
 function revokeKey(keyId, user) {
   const store = loadStore();
   const uid = String(user.id || user.sub || user.username);
-  const isAdmin = String(user.role || '').toLowerCase() === 'admin';
   const rec = store.keys.find((k) => k.id === keyId && !k.revoked);
   if (!rec) return { ok: false, status: 404, error: 'Không tìm thấy Agent Key.' };
-  if (!isAdmin && rec.ownerUserId !== uid && rec.ownerUsername !== user.username) {
+  if (rec.ownerUserId !== uid && rec.ownerUsername !== user.username) {
     return { ok: false, status: 403, error: 'Bạn không có quyền thu hồi Agent Key này.' };
   }
   rec.revoked = true;

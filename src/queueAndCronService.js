@@ -7,6 +7,7 @@ const config = require('./config');
 const auth = require('./auth');
 const agyService = require('./agyService');
 const agentHub = require('./agentHub');
+const agentKeyStore = require('./agentKeyStore');
 const notifyService = require('./notifyService');
 
 const SCHEDULES_FILE = path.join(config.dataDir, 'schedules.json');
@@ -49,7 +50,6 @@ function saveSchedules() {
 
 function canUserAccessQueueItem(item, user) {
   if (!user) return false;
-  if (auth.isAdminUser(user)) return true;
   const uid = String(user.id || user.sub || user.username);
   return item.ownerUserId === uid || item.ownerUsername === user.username;
 }
@@ -312,13 +312,19 @@ function doesCronMatchDate(expr, dateObj) {
 
 function canUserAccessSchedule(sched, user) {
   if (!user) return false;
-  if (auth.isAdminUser(user)) return true;
   const uid = String(user.id || user.sub || user.username);
   return sched.ownerUserId === uid || sched.ownerUsername === user.username;
 }
 
 function listSchedulesForUser(user) {
   return schedules.filter((s) => canUserAccessSchedule(s, user));
+}
+
+function canUserTargetAgentId(agentId, user) {
+  if (!user || !agentId) return false;
+  if (agentId === 'local') return auth.isAdminUser(user);
+  const keys = agentKeyStore.listKeysForUser(user);
+  return keys.some((k) => `remote:${k.id}` === agentId || k.lastAgentInfo?.agentId === agentId);
 }
 
 function createSchedule(user, body = {}) {
@@ -328,7 +334,14 @@ function createSchedule(user, body = {}) {
   if (!name || !prompt) throw new Error('Vui lòng nhập tên lịch và nội dung prompt.');
   if (!agentId) throw new Error('Vui lòng chọn máy thực thi (Agent).');
   if (agentId === 'local' && !auth.isAdminUser(user)) {
-    throw new Error('Chỉ admin được lập lịch chạy trên Local Server.');
+    const err = new Error('Chỉ admin được lập lịch chạy trên Local Server.');
+    err.statusCode = 403;
+    throw err;
+  }
+  if (!canUserTargetAgentId(agentId, user)) {
+    const err = new Error('Bạn không có quyền lập lịch trên PC Agent này.');
+    err.statusCode = 403;
+    throw err;
   }
 
   const scheduleType = ['daily', 'interval', 'cron'].includes(body.scheduleType) ? body.scheduleType : 'daily';
@@ -398,10 +411,18 @@ function updateSchedule(id, user, patch = {}) {
   if (typeof patch.model === 'string') sched.model = patch.model.trim();
   if (typeof patch.notifyOnFinish === 'boolean') sched.notifyOnFinish = patch.notifyOnFinish;
   if (typeof patch.agentId === 'string' && patch.agentId.trim()) {
-    if (patch.agentId === 'local' && !auth.isAdminUser(user)) {
-      throw new Error('Chỉ admin được chọn Local Server.');
+    const nextAgentId = patch.agentId.trim();
+    if (nextAgentId === 'local' && !auth.isAdminUser(user)) {
+      const err = new Error('Chỉ admin được chọn Local Server.');
+      err.statusCode = 403;
+      throw err;
     }
-    sched.agentId = patch.agentId.trim();
+    if (!canUserTargetAgentId(nextAgentId, user)) {
+      const err = new Error('Bạn không có quyền chọn PC Agent này.');
+      err.statusCode = 403;
+      throw err;
+    }
+    sched.agentId = nextAgentId;
   }
   if (patch.scheduleType && ['daily', 'interval', 'cron'].includes(patch.scheduleType)) {
     sched.scheduleType = patch.scheduleType;
@@ -451,6 +472,12 @@ async function runScheduleNow(id, user = null) {
     throw err;
   }
 
+  if (sched.agentId === 'local' && sched.ownerRole !== 'admin') {
+    const err = new Error('Chỉ admin được chạy lịch trên Local Server.');
+    err.statusCode = 403;
+    throw err;
+  }
+
   sched.lastRunAt = new Date().toISOString();
   sched.lastStatus = 'running';
   sched.lastError = null;
@@ -464,7 +491,7 @@ async function runScheduleNow(id, user = null) {
       model: sched.model,
       mode: sched.mode,
       cwd: sched.cwd,
-      authToken: auth.getLastAdminToken() || null,
+      authToken: sched.agentId === 'local' ? (auth.getLastAdminToken() || null) : null,
     });
     sched.lastRunId = run.runId;
     if (run.conversationId) sched.lastConversationId = run.conversationId;

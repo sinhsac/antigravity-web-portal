@@ -106,7 +106,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <h2>🔐 Ghép nối nhanh bằng tài khoản hotrogiaiphapso.info</h2>
       <p class="muted" style="margin-top:0;">Đăng nhập 1 lần để tự động tạo &amp; lưu Agent Key riêng cho máy này (không lưu mật khẩu trên PC).</p>
       <form id="pair-form">
-        <label class="field">Tên đăng nhập (hotrogiaiphapso.info)<input id="p-user" required placeholder="admin" /></label>
+        <label class="field">Tên đăng nhập (hotrogiaiphapso.info)<input id="p-user" required placeholder="Tên đăng nhập" /></label>
         <label class="field">Mật khẩu<input id="p-pass" type="password" required placeholder="••••••••" /></label>
         <label class="field">Tên hiển thị máy này<input id="p-name" placeholder="PC nhà Windows" /></label>
         <button class="btn btn-primary" type="submit">Ghép nối &amp; Kết nối ngay</button>

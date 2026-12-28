@@ -116,10 +116,14 @@ function resolveTargetAgent(req, res) {
 // Public Health & Auth Proxy (hotrogiaiphapso.info JWT API)
 // ============================================================
 
-const PORTAL_VERSION = '1.3.1';
+const PORTAL_VERSION = '1.3.2';
 
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', version: PORTAL_VERSION });
+  res.json({
+    status: 'ok',
+    version: PORTAL_VERSION,
+    allowRemoteUsers: config.allowRemoteUsers,
+  });
 });
 
 app.post('/api/auth/login', loginLimiter, async (req, res) => {
@@ -147,7 +151,9 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
     if (!auth.isPortalUserAllowed(user)) {
       auth.callAuthApi('/logout', { method: 'POST', token }).catch(() => {});
       return res.status(403).json({
-        error: 'Truy cập bị từ chối: Hệ thống nội bộ này hiện chỉ cho phép tài khoản quyền admin.',
+        error: config.allowRemoteUsers
+          ? 'Truy cập bị từ chối: Tài khoản chưa được kích hoạt hoặc đã bị khóa.'
+          : 'Truy cập bị từ chối: Hệ thống nội bộ này hiện chỉ cho phép tài khoản quyền admin.',
       });
     }
 
@@ -157,7 +163,7 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
       return res.status(check.status || 403).json({ error: check.error });
     }
 
-    cloudSync.pullCloudMetadata(token).catch(() => {});
+    cloudSync.pullCloudMetadata(token, check.user).catch(() => {});
 
     return res.json({
       token,
@@ -184,7 +190,7 @@ app.get('/api/auth/me', auth.requireAuth, (req, res) => {
       model: config.defaultModel,
       mode: config.defaultMode,
       effort: config.defaultEffort,
-      cwd: config.defaultCwd,
+      cwd: isAdmin ? config.defaultCwd : '',
       agentId: isAdmin ? 'local' : '',
     },
   });
@@ -488,8 +494,8 @@ app.get('/api/agy/usage', auth.requireAuth, async (req, res) => {
   }
 });
 
-app.get('/api/preferences', auth.requireAuth, (_req, res) => {
-  const meta = cloudSync.loadLocalMeta();
+app.get('/api/preferences', auth.requireAuth, (req, res) => {
+  const meta = cloudSync.loadLocalMeta(req.user);
   res.json({
     preferences: meta.preferences,
     quickPrompts: meta.quickPrompts,
@@ -497,7 +503,7 @@ app.get('/api/preferences', auth.requireAuth, (_req, res) => {
 });
 
 app.put('/api/preferences', auth.requireAuth, (req, res) => {
-  const meta = cloudSync.loadLocalMeta();
+  const meta = cloudSync.loadLocalMeta(req.user);
   if (req.body?.preferences && typeof req.body.preferences === 'object') {
     meta.preferences = { ...meta.preferences, ...req.body.preferences };
   }
@@ -511,7 +517,7 @@ app.put('/api/preferences', auth.requireAuth, (req, res) => {
         prompt: String(p.prompt).slice(0, 2000),
       }));
   }
-  cloudSync.saveLocalMeta(meta);
+  cloudSync.saveLocalMeta(meta, req.user);
   if (Array.isArray(req.body?.quickPrompts)) {
     cloudSync.syncQuickPromptsToCloud(req.authToken, meta.quickPrompts).catch(() => {});
   }
@@ -730,7 +736,7 @@ app.post('/api/notifications/webhooks/:id/test', auth.requireAuth, async (req, r
 });
 
 app.post('/api/sync/pull', auth.requireAuth, async (req, res) => {
-  const result = await cloudSync.pullCloudMetadata(req.authToken);
+  const result = await cloudSync.pullCloudMetadata(req.authToken, req.user);
   res.json(result);
 });
 
