@@ -298,8 +298,20 @@
       }
     }
     const chatParams = new URLSearchParams();
-    if (state.currentAgentId) chatParams.set('agent', state.currentAgentId);
-    if (state.currentDir) chatParams.set('cwd', state.currentDir);
+    const cur = getCurrentAgentObj();
+    if (cur && cur.agentType === 'extended') {
+      const parentId =
+        cur.parentAgentId ||
+        state.agents.find((a) => a.online && a.id === 'local')?.id ||
+        state.agents.find((a) => a.online && a.agentType !== 'extended')?.id ||
+        '';
+      if (parentId) chatParams.set('agent', parentId);
+      chatParams.set('extAgent', cur.id);
+      if (state.currentDir) chatParams.set('extCwd', state.currentDir);
+    } else {
+      if (state.currentAgentId) chatParams.set('agent', state.currentAgentId);
+      if (state.currentDir) chatParams.set('cwd', state.currentDir);
+    }
     els.btnBackChat.href = `/?${chatParams.toString()}`;
   }
 

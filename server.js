@@ -1196,7 +1196,18 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
     mcpExtendedServer.syncMcpForParentAgent(target.id, false, { immediate: Boolean(disableExtended) });
   }
 
+  // Guard: never pass an Extended Agent's workspace path (e.g. Android /storage/emulated/0/...) as Primary Agent A's CWD
+  const isPathInsideExt = (candidate) => {
+    const s = String(candidate || '').trim();
+    if (!s) return false;
+    if (/^\/storage\/emulated\//i.test(s) || /^\/sdcard(\/|$)/i.test(s)) return true;
+    if (!extAgent?.defaultCwd) return false;
+    const r = String(extAgent.defaultCwd).replace(/[/\\]+$/, '');
+    return Boolean(r && (s === r || s.startsWith(r + '/') || s.startsWith(r + '\\')));
+  };
+
   if (target.type === 'remote') {
+    const safePrimaryCwd = isPathInsideExt(cwd) ? (target.agent.defaultCwd || '') : (cwd || target.agent.defaultCwd || '');
     let run;
     try {
       run = await agentHub.startRemoteChatRun(target.id, {
@@ -1205,7 +1216,7 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
         model: model || '',
         mode: mode || config.defaultMode,
         effort: effort || '',
-        cwd: cwd || target.agent.defaultCwd || '',
+        cwd: safePrimaryCwd,
         disableSlashCommands: Boolean(disableSlashCommands),
       });
       if (bridge) bridgeService.bindRunIdToBridge(bridge.tokenHash, run.runId);
@@ -1213,6 +1224,16 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
       return res.status(err.statusCode || 500).json({ error: err.message });
     }
     return pipeSubscriberToSse(res, (listener) => agentHub.subscribeToRemoteRun(target.id, run.runId, listener));
+  }
+
+  let safeLocalCwd = String(cwd || config.defaultCwd).trim() || config.defaultCwd;
+  if (isPathInsideExt(safeLocalCwd)) {
+    safeLocalCwd = config.defaultCwd;
+  } else {
+    const resolvedCheck = path.resolve(safeLocalCwd);
+    if (extAgent && (!fs.existsSync(resolvedCheck) || !fs.statSync(resolvedCheck).isDirectory())) {
+      safeLocalCwd = config.defaultCwd;
+    }
   }
 
   let run;
@@ -1223,7 +1244,7 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
       model: model || config.defaultModel,
       mode: mode || config.defaultMode,
       effort: effort || config.defaultEffort,
-      cwd: cwd || config.defaultCwd,
+      cwd: safeLocalCwd,
       disableSlashCommands: Boolean(disableSlashCommands),
       authToken: req.authToken,
     });

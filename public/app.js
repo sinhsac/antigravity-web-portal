@@ -659,7 +659,7 @@
     const paramAgent = qp.get('agent') || '';
     const paramExtAgent = qp.get('extAgent') || '';
     const paramExtCwd = qp.get('extCwd') || '';
-    const paramCwd = qp.get('cwd') || '';
+    let paramCwd = qp.get('cwd') || '';
     const paramPrompt = qp.get('prompt') || '';
     if (paramAgent) {
       state.currentAgentId = paramAgent;
@@ -682,15 +682,43 @@
     // Load available agents FIRST so X-Agent-Id is valid for all subsequent calls
     await loadAgents({ keepSelection: true });
 
+    // Guard: never let an Extended Agent's path (e.g. Android /storage/emulated/0/...) pollute Primary Agent A's CWD!
+    const isExtDevicePath = (p) => {
+      const s = String(p || '').trim();
+      if (!s) return false;
+      if (/^\/storage\/emulated\//i.test(s) || /^\/sdcard(\/|$)/i.test(s)) return true;
+      return state.agents.some((a) => {
+        if (a.agentType !== 'extended' || !a.defaultCwd) return false;
+        const r = String(a.defaultCwd).replace(/[/\\]+$/, '');
+        return r && (s === r || s.startsWith(r + '/') || s.startsWith(r + '\\'));
+      });
+    };
+    const paramAgentObj = paramAgent ? state.agents.find((a) => a.id === paramAgent) : null;
+    if (paramAgentObj?.agentType === 'extended') {
+      state.extendedAgentId = paramAgentObj.id;
+      localStorage.setItem(STORAGE_EXT_AGENT_KEY, paramAgentObj.id);
+      if (paramCwd) {
+        state.extendedCwd = paramCwd;
+        localStorage.setItem(STORAGE_EXT_CWD_KEY, paramCwd);
+        paramCwd = '';
+      }
+    } else if (isExtDevicePath(paramCwd)) {
+      paramCwd = '';
+    }
+    const cleanSavedCwd = isExtDevicePath(saved.cwd) ? '' : saved.cwd;
+
     // Load initial data in parallel for the selected agent
     if (state.currentAgentId) {
-      const preferredCwd = paramCwd || (state.currentAgentId === 'local' ? (saved.cwd || defaults.cwd) : '');
+      const preferredCwd = paramCwd || (state.currentAgentId === 'local' ? (cleanSavedCwd || defaults.cwd) : '');
       await Promise.allSettled([
         loadSystemInfo(preferredCwd),
         loadModels(saved.model || defaults.model),
         loadPreferences(),
         loadConversations(),
       ]);
+      if (isExtDevicePath(saved.cwd)) {
+        saveLocalPrefs();
+      }
     } else {
       await loadPreferences();
       els.convList.innerHTML = '<div class="conv-empty">Chưa có PC Agent nào kết nối. Bấm <b>🤖 Keys</b> để kết nối PC của bạn.</div>';
