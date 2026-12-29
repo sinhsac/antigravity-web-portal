@@ -3451,12 +3451,13 @@
     sheetDragDy = 0;
   }, { passive: true });
 
-  // iOS Safari Visual Viewport Fix (keeps Topbar pinned & Composer flush above virtual keyboard)
+  // iOS Safari Visual Viewport Fix (keeps Topbar pinned, Modals above keyboard & Composer flush above virtual keyboard)
   function initSafariViewportFix() {
     const vv = window.visualViewport;
     if (!vv) return;
     const syncViewport = () => {
       document.documentElement.style.setProperty('--app-height', `${Math.round(vv.height)}px`);
+      document.documentElement.style.setProperty('--app-offset-top', `${Math.max(0, Math.round(vv.offsetTop))}px`);
       const keyboardLikelyOpen = window.innerHeight - vv.height > 120;
       document.body.classList.toggle('keyboard-open', keyboardLikelyOpen);
       if (window.scrollY !== 0) {

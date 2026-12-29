@@ -175,7 +175,14 @@ code, pre { font-family: var(--font-mono); }
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+.fm-topbar-left .fm-select {
+  flex: 1 1 110px;
+  min-width: 0;
+  width: 100%;
+  max-width: 240px;
 }
 .fm-brand {
   display: inline-flex;
@@ -887,9 +894,14 @@ code, pre { font-family: var(--font-mono); }
   input, textarea { font-size: 16px !important; }
 
   .fm-topbar { padding: 7px 10px; padding-top: calc(7px + env(safe-area-inset-top)); gap: 6px; }
-  .fm-select { min-width: 120px; max-width: min(46vw, 210px); height: 34px; padding: 5px 24px 5px 9px; font-size: 12.5px !important; }
+  .fm-topbar-left { gap: 5px; }
+  .fm-topbar-left .fm-btn-sm { padding: 5px 8px; font-size: 12px; flex-shrink: 0; }
+  .fm-topbar-left .fm-select { flex: 1 1 0; min-width: 0; max-width: 100%; height: 34px; padding: 5px 24px 5px 9px; font-size: 12.5px !important; }
+  .fm-topbar-actions { gap: 5px; }
+  .fm-topbar .fm-icon-btn { width: 34px; height: 34px; }
+  .fm-select { min-width: 0; max-width: 100%; height: 34px; padding: 5px 24px 5px 9px; font-size: 12.5px !important; }
   .fm-select-sm { min-width: auto; max-width: 120px; height: 30px; font-size: 12px !important; }
-  .fm-icon-btn { width: 38px; height: 38px; }
+  .fm-icon-btn { width: 36px; height: 36px; }
   .fm-icon-btn-sm { width: 34px; height: 34px; }
 
   .fm-sidebar {

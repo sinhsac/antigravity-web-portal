@@ -622,12 +622,19 @@ button, select, input, textarea {
   background: var(--bg-elevated);
 }
 .footer-actions {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 5px;
+  width: 100%;
 }
 .footer-actions .btn {
-  flex: 1;
+  min-width: 0;
+  width: 100%;
   justify-content: center;
+  padding: 6px 4px;
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border: 1px solid var(--border);
   background: var(--bg);
 }
@@ -1925,12 +1932,19 @@ body.keyboard-open .composer-wrap {
    ============================================================ */
 .modal {
   position: fixed;
-  inset: 0;
+  top: var(--app-offset-top, 0px);
+  left: 0;
+  right: 0;
+  height: var(--app-height, 100dvh);
   z-index: 70;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 16px;
+}
+.modal-sm {
+  max-width: 440px;
+  width: 100%;
 }
 .modal-backdrop {
   position: absolute;
@@ -2430,6 +2444,21 @@ body.keyboard-open .composer-wrap {
     border-radius: 22px 22px 0 0;
     border-bottom: none;
     padding-bottom: env(safe-area-inset-bottom);
+  }
+  /* Modals with text inputs pin near the top of the visual viewport so iOS Safari keyboard never covers them */
+  .modal.modal-input-top {
+    align-items: flex-start;
+    padding: calc(16px + env(safe-area-inset-top)) 12px 12px;
+    overflow-y: auto;
+  }
+  .modal.modal-input-top .modal-dialog {
+    border-radius: 16px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 0;
+    max-height: calc(var(--app-height, 100dvh) - 28px);
+  }
+  .modal.modal-input-top input {
+    font-size: 16px !important;
   }
   .modal-fullscreen {
     height: 100dvh;
