@@ -40,11 +40,30 @@ class FileWorkspaceTools(private val context: Context) {
         return if (f.exists() && f.isDirectory) f else File(AgentConfig.defaultWorkspaceDir(context))
     }
 
-    private fun resolvePath(raw: String?): File {
+    /**
+     * Strictly confine all paths to the configured workspaceRoot and its subdirectories.
+     * Uses canonicalPath so `..` segments and symlinks escaping the workspace are always blocked.
+     */
+    fun resolveSafePath(raw: String?, allowRoot: Boolean = true): File {
+        val root = workspaceRoot()
+        val rootCanon = root.canonicalPath.trimEnd(File.separatorChar)
         val clean = raw?.trim().orEmpty()
-        if (clean.isEmpty()) return workspaceRoot()
-        val f = File(clean)
-        return if (f.isAbsolute) f else File(workspaceRoot(), clean)
+        val candidate = if (clean.isEmpty()) {
+            root
+        } else {
+            val f = File(clean)
+            if (f.isAbsolute) f else File(root, clean)
+        }
+        val targetCanon = candidate.canonicalPath.trimEnd(File.separatorChar)
+        val isRoot = targetCanon == rootCanon
+        val isChild = targetCanon.startsWith("$rootCanon${File.separator}")
+        if (!isRoot && !isChild) {
+            throw SecurityException("Truy cập bị từ chối: Đường dẫn nằm ngoài phạm vi Workspace cho phép ($rootCanon).")
+        }
+        if (isRoot && !allowRoot) {
+            throw SecurityException("Không được phép thao tác trực tiếp lên thư mục gốc Workspace ($rootCanon).")
+        }
+        return File(targetCanon)
     }
 
     fun getBatteryPercent(): Int? {
@@ -77,21 +96,21 @@ class FileWorkspaceTools(private val context: Context) {
 
     fun getSystemInfo(): JSONObject {
         val root = workspaceRoot()
+        val rootCanon = root.canonicalPath.trimEnd(File.separatorChar)
         val workspaces = JSONArray()
-        workspaces.put(JSONObject().put("name", "${root.name} (Workspace)").put("path", root.absolutePath))
+        workspaces.put(JSONObject().put("name", "${root.name} (Workspace)").put("path", rootCanon))
 
-        val downloadDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        if (downloadDir != null && downloadDir.exists() && downloadDir.absolutePath != root.absolutePath) {
-            workspaces.put(JSONObject().put("name", "Download").put("path", downloadDir.absolutePath))
-        }
-        val dcimDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM)
-        if (dcimDir != null && dcimDir.exists()) {
-            workspaces.put(JSONObject().put("name", "DCIM (Ảnh)").put("path", dcimDir.absolutePath))
-        }
-        val extRoot = Environment.getExternalStorageDirectory()
-        if (extRoot != null && extRoot.exists() && extRoot.absolutePath != root.absolutePath) {
-            workspaces.put(JSONObject().put("name", "Internal Storage").put("path", extRoot.absolutePath))
-        }
+        // Only expose direct subdirectories inside the configured Workspace root (never outside storage roots)
+        root.listFiles()
+            ?.filter { it.isDirectory && !it.name.startsWith(".") }
+            ?.sortedBy { it.name.lowercase(Locale.US) }
+            ?.take(30)
+            ?.forEach { sub ->
+                val subCanon = sub.canonicalPath.trimEnd(File.separatorChar)
+                if (subCanon.startsWith("$rootCanon${File.separator}")) {
+                    workspaces.put(JSONObject().put("name", sub.name).put("path", subCanon))
+                }
+            }
 
         val disk = JSONObject()
         try {
@@ -135,7 +154,9 @@ class FileWorkspaceTools(private val context: Context) {
     }
 
     fun listFiles(dirPath: String?): JSONObject {
-        val dir = resolvePath(dirPath)
+        val root = workspaceRoot()
+        val rootCanon = root.canonicalPath.trimEnd(File.separatorChar)
+        val dir = resolveSafePath(dirPath, allowRoot = true)
         if (!dir.exists() || !dir.isDirectory) {
             throw IllegalArgumentException("Thư mục không tồn tại hoặc chưa được cấp quyền đọc: ${dir.absolutePath}")
         }
@@ -152,14 +173,21 @@ class FileWorkspaceTools(private val context: Context) {
                     .put("mtime", iso(f.lastModified()))
             )
         }
+        val dirCanon = dir.canonicalPath.trimEnd(File.separatorChar)
+        val safeParent = if (dirCanon == rootCanon) {
+            rootCanon
+        } else {
+            val p = dir.parentFile?.canonicalPath?.trimEnd(File.separatorChar) ?: rootCanon
+            if (p == rootCanon || p.startsWith("$rootCanon${File.separator}")) p else rootCanon
+        }
         return JSONObject()
-            .put("path", dir.absolutePath)
-            .put("parent", dir.parentFile?.absolutePath ?: dir.absolutePath)
+            .put("path", dirCanon)
+            .put("parent", safeParent)
             .put("entries", arr)
     }
 
     fun readFilePreview(filePath: String?): JSONObject {
-        val f = resolvePath(filePath)
+        val f = resolveSafePath(filePath, allowRoot = false)
         if (!f.exists() || !f.isFile) throw IllegalArgumentException("File không tồn tại: ${f.absolutePath}")
         val maxBytes = 256 * 1024
         val len = f.length().coerceAtMost(maxBytes.toLong()).toInt()
@@ -175,7 +203,7 @@ class FileWorkspaceTools(private val context: Context) {
     }
 
     fun writeFileContent(filePath: String?, content: String): JSONObject {
-        val f = resolvePath(filePath)
+        val f = resolveSafePath(filePath, allowRoot = false)
         f.parentFile?.mkdirs()
         f.writeText(content, Charsets.UTF_8)
         AgentEventLog.log("info", "file_save", "Đã ghi file ${f.name} (${f.length()} bytes)")
@@ -186,34 +214,38 @@ class FileWorkspaceTools(private val context: Context) {
     }
 
     fun createFile(dirPath: String?, name: String, content: String): JSONObject {
-        val dir = resolvePath(dirPath)
-        val clean = File(name).name
-        if (clean.isEmpty() || clean == "." || clean == "..") throw IllegalArgumentException("Tên file không hợp lệ.")
+        val dir = resolveSafePath(dirPath, allowRoot = true)
+        val clean = name.trim()
+        if (clean.isEmpty() || clean == "." || clean == ".." || clean.contains('/') || clean.contains('\\')) {
+            throw IllegalArgumentException("Tên file không hợp lệ.")
+        }
         dir.mkdirs()
-        val out = File(dir, clean)
+        val out = resolveSafePath(File(dir, clean).path, allowRoot = false)
         out.writeText(content, Charsets.UTF_8)
         return JSONObject().put("path", out.absolutePath).put("size", out.length())
     }
 
     fun mkdirPath(dirPath: String?, name: String): JSONObject {
-        val dir = resolvePath(dirPath)
-        val clean = File(name).name
-        if (clean.isEmpty() || clean == "." || clean == "..") throw IllegalArgumentException("Tên thư mục không hợp lệ.")
-        val out = File(dir, clean)
+        val dir = resolveSafePath(dirPath, allowRoot = true)
+        val clean = name.trim()
+        if (clean.isEmpty() || clean == "." || clean == ".." || clean.contains('/') || clean.contains('\\')) {
+            throw IllegalArgumentException("Tên thư mục không hợp lệ.")
+        }
+        val out = resolveSafePath(File(dir, clean).path, allowRoot = false)
         if (!out.exists() && !out.mkdirs()) throw IllegalStateException("Không tạo được thư mục: ${out.absolutePath}")
         return JSONObject().put("path", out.absolutePath)
     }
 
     fun renamePath(oldPath: String?, newPath: String?): JSONObject {
-        val src = resolvePath(oldPath)
-        val dst = resolvePath(newPath)
+        val src = resolveSafePath(oldPath, allowRoot = false)
+        val dst = resolveSafePath(newPath, allowRoot = false)
         if (!src.exists()) throw IllegalArgumentException("Đường dẫn nguồn không tồn tại.")
         if (!src.renameTo(dst)) throw IllegalStateException("Không đổi tên được ${src.name}")
         return JSONObject().put("oldPath", src.absolutePath).put("newPath", dst.absolutePath)
     }
 
     fun deletePath(targetPath: String?): JSONObject {
-        val t = resolvePath(targetPath)
+        val t = resolveSafePath(targetPath, allowRoot = false)
         if (!t.exists()) throw IllegalArgumentException("Đường dẫn không tồn tại.")
         val ok = if (t.isDirectory) t.deleteRecursively() else t.delete()
         if (!ok) throw IllegalStateException("Không xóa được: ${t.absolutePath}")
@@ -221,7 +253,8 @@ class FileWorkspaceTools(private val context: Context) {
     }
 
     fun searchFiles(dirPath: String?, query: String): JSONObject {
-        val root = resolvePath(dirPath)
+        val wsCanon = workspaceRoot().canonicalPath.trimEnd(File.separatorChar)
+        val root = resolveSafePath(dirPath, allowRoot = true)
         val q = query.trim().lowercase(Locale.US)
         val arr = JSONArray()
         if (q.isEmpty() || !root.isDirectory) {
@@ -235,6 +268,8 @@ class FileWorkspaceTools(private val context: Context) {
             scanned++
             val children = cur.listFiles() ?: continue
             for (c in children) {
+                val cCanon = try { c.canonicalPath.trimEnd(File.separatorChar) } catch (_: Throwable) { continue }
+                if (cCanon != wsCanon && !cCanon.startsWith("$wsCanon${File.separator}")) continue
                 if (c.name.lowercase(Locale.US).contains(q)) {
                     val rel = c.absolutePath.removePrefix(root.absolutePath).trimStart('/')
                     arr.put(
@@ -264,9 +299,9 @@ class FileWorkspaceTools(private val context: Context) {
         val cleanB64 = dataBase64.replace(Regex("^data:[^;]+;base64,"), "")
         val bytes = if (cleanB64.isEmpty()) ByteArray(0) else Base64.decode(cleanB64, Base64.DEFAULT)
         val safeName = File(filename.ifBlank { "upload.bin" }).name.replace(Regex("[^\\w.\\-() ]+"), "_").take(120)
-        val dir = resolvePath(targetDir)
+        val dir = resolveSafePath(targetDir, allowRoot = true)
         dir.mkdirs()
-        val out = File(dir, safeName)
+        val out = resolveSafePath(File(dir, safeName).path, allowRoot = false)
         out.writeBytes(bytes)
         AgentEventLog.log("info", "file_upload", "Nhận file ${out.name} (${bytes.size} bytes)")
         return JSONObject()
@@ -288,16 +323,16 @@ class FileWorkspaceTools(private val context: Context) {
             return JSONObject().put("done", false).put("uploadId", uid).put("chunkIndex", idx).put("receivedBytes", part.length())
         }
         val safeName = File(params.optString("filename", "upload.bin")).name.replace(Regex("[^\\w.\\-() ]+"), "_").take(120)
-        val dir = resolvePath(params.optString("targetDir"))
+        val dir = resolveSafePath(params.optString("targetDir"), allowRoot = true)
         dir.mkdirs()
-        val out = File(dir, safeName)
+        val out = resolveSafePath(File(dir, safeName).path, allowRoot = false)
         part.copyTo(out, overwrite = true)
         part.delete()
         return JSONObject().put("done", true).put("path", out.absolutePath).put("filename", safeName).put("size", out.length())
     }
 
     fun readFileChunk(filePath: String?, offset: Long, length: Int): JSONObject {
-        val f = resolvePath(filePath)
+        val f = resolveSafePath(filePath, allowRoot = false)
         if (!f.exists() || !f.isFile) throw IllegalArgumentException("File không tồn tại: ${f.absolutePath}")
         val total = f.length()
         val safeOffset = offset.coerceAtLeast(0L)
@@ -322,7 +357,7 @@ class FileWorkspaceTools(private val context: Context) {
     fun execShell(command: String, cwd: String?): JSONObject {
         val cmd = command.trim()
         if (cmd.isEmpty()) throw IllegalArgumentException("Lệnh không được để trống.")
-        val runDir = resolvePath(cwd).let { if (it.isDirectory) it else workspaceRoot() }
+        val runDir = resolveSafePath(cwd, allowRoot = true).let { if (it.isDirectory) it else workspaceRoot() }
         val start = System.currentTimeMillis()
         val pb = ProcessBuilder("/system/bin/sh", "-c", cmd)
         pb.directory(runDir)

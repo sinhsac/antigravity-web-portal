@@ -337,7 +337,7 @@ class AgentForegroundService : Service() {
                 .put("reqId", reqId)
                 .put("ok", false)
                 .put("error", t.message ?: "Lỗi thực thi trên Android Extended Agent")
-                .put("statusCode", 400)
+                .put("statusCode", if (t is SecurityException) 403 else 400)
             ws.send(res.toString())
         }
     }

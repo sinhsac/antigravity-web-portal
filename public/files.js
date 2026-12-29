@@ -11,6 +11,7 @@
     token: localStorage.getItem(STORAGE_TOKEN_KEY) || '',
     agents: [],
     currentAgentId: '',
+    workspaceRoot: '',
     currentDir: '',
     parentDir: '',
     entries: [],
@@ -202,6 +203,24 @@
 
   function isCurrentAgentExtended() {
     return getCurrentAgentObj()?.agentType === 'extended';
+  }
+
+  function normalizePathStr(p) {
+    const s = String(p || '').trim();
+    if (!s) return '';
+    if (/^[a-zA-Z]:[\\/]/.test(s)) return s.replace(/\//g, '\\').replace(/\\+$/, '') || s.slice(0, 3);
+    return s.length > 1 ? s.replace(/\/+$/, '') : s;
+  }
+
+  function isInsideWorkspaceRoot(candidate) {
+    if (!state.workspaceRoot) return true;
+    const isWin = /^[a-zA-Z]:\\/.test(state.workspaceRoot);
+    const sep = isWin ? '\\' : '/';
+    const root = normalizePathStr(state.workspaceRoot);
+    const cur = normalizePathStr(candidate);
+    const rCmp = isWin ? root.toLowerCase() : root;
+    const cCmp = isWin ? cur.toLowerCase() : cur;
+    return cCmp === rCmp || cCmp.startsWith(rCmp.endsWith(sep) ? rCmp : rCmp + sep);
   }
 
   const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'bmp']);
@@ -491,6 +510,7 @@
     try {
       const info = await apiFetch('/api/system/info');
       state.workspaces = info.workspaces || [];
+      state.workspaceRoot = isCurrentAgentExtended() ? normalizePathStr(info.defaultCwd || '') : '';
       els.hostLabel.textContent = `${info.user || ''}@${info.hostname || 'server'}`;
       const pct = info.disk?.usePercent || '0%';
       els.diskPct.textContent = pct;
@@ -498,7 +518,10 @@
       els.diskSub.textContent = `Trống ${info.disk?.avail || '?'} / ${info.disk?.size || '?'} • RAM ${info.memory?.usedPercent ?? '?'}%`;
 
       renderSidebarLists(info);
-      const targetDir = initialPath || info.defaultCwd || state.workspaces[0]?.path || '/';
+      let targetDir = initialPath || info.defaultCwd || state.workspaces[0]?.path || '/';
+      if (isCurrentAgentExtended() && state.workspaceRoot && !isInsideWorkspaceRoot(targetDir)) {
+        targetDir = state.workspaceRoot;
+      }
       await loadDirectory(targetDir);
     } catch (err) {
       showToast('Lỗi tải thông tin máy: ' + err.message, 'error');
@@ -523,20 +546,23 @@
 
     const shortcuts = [];
     const plat = String(info?.platform || '').toLowerCase();
-    const isAndroid = plat.includes('android');
-    if (info?.defaultCwd) {
-      shortcuts.push({ ico: '🏠', label: isAndroid ? 'Workspace Android' : 'Thư mục gốc dự án', path: info.defaultCwd });
-    }
-    if (isAndroid) {
-      shortcuts.push({ ico: '⬇', label: 'Download', path: '/storage/emulated/0/Download' });
-      shortcuts.push({ ico: '📷', label: 'DCIM (Ảnh)', path: '/storage/emulated/0/DCIM' });
+    const isExt = isCurrentAgentExtended();
+    if (isExt) {
+      // Strictly keep Extended Agent shortcuts inside the configured Workspace root
       if (info?.defaultCwd) {
-        shortcuts.push({ ico: '📸', label: 'Ảnh chụp Agent', path: `${info.defaultCwd.replace(/\/+$/, '')}/.myai-captures` });
+        const rootClean = normalizePathStr(info.defaultCwd);
+        shortcuts.push({ ico: '🏠', label: 'Thư mục gốc Workspace', path: rootClean });
+        shortcuts.push({ ico: '📸', label: 'Ảnh chụp Agent', path: joinPath(rootClean, '.myai-captures') });
       }
-    } else if (!plat.includes('win')) {
-      shortcuts.push({ ico: '🌐', label: '/etc/apache2', path: '/etc/apache2' });
-      shortcuts.push({ ico: '📜', label: '/var/log', path: '/var/log' });
-      shortcuts.push({ ico: '🗂', label: 'Root (/)', path: '/' });
+    } else {
+      if (info?.defaultCwd) {
+        shortcuts.push({ ico: '🏠', label: 'Thư mục gốc dự án', path: info.defaultCwd });
+      }
+      if (!plat.includes('win')) {
+        shortcuts.push({ ico: '🌐', label: '/etc/apache2', path: '/etc/apache2' });
+        shortcuts.push({ ico: '📜', label: '/var/log', path: '/var/log' });
+        shortcuts.push({ ico: '🗂', label: 'Root (/)', path: '/' });
+      }
     }
     els.shortcuts.innerHTML = '';
     for (const sc of shortcuts) {
@@ -587,6 +613,12 @@
       els.pathInput.value = data.path;
       els.shellCwd.textContent = data.path;
       els.dropTarget.textContent = data.path;
+      const atExtRoot =
+        isCurrentAgentExtended() &&
+        state.workspaceRoot &&
+        normalizePathStr(state.currentDir).toLowerCase() === state.workspaceRoot.toLowerCase();
+      els.btnUp.disabled = Boolean(atExtRoot);
+      els.btnUp.title = atExtRoot ? 'Đang ở thư mục gốc Workspace cho phép' : 'Lên thư mục cha';
       renderBreadcrumbs(data.path);
       renderEntries();
       syncUrl();
@@ -604,6 +636,42 @@
     els.breadcrumbs.innerHTML = '';
     const isWin = /^[a-zA-Z]:\\/.test(fullPath);
     const sep = isWin ? '\\' : '/';
+
+    // When browsing an Extended Agent, clamp breadcrumbs strictly to Workspace root and its subfolders
+    if (isCurrentAgentExtended() && state.workspaceRoot && isInsideWorkspaceRoot(fullPath)) {
+      const root = state.workspaceRoot;
+      const cur = normalizePathStr(fullPath);
+      const rootLabel = root.split(sep).filter(Boolean).pop() || root;
+      const rel = cur.slice(root.length).replace(/^[/\\]+/, '');
+      const subParts = rel ? rel.split(sep).filter(Boolean) : [];
+
+      const wsBtn = document.createElement('button');
+      wsBtn.type = 'button';
+      wsBtn.className = `fm-crumb${subParts.length === 0 ? ' active' : ''}`;
+      wsBtn.textContent = `🏠 ${rootLabel}`;
+      wsBtn.title = root;
+      wsBtn.addEventListener('click', () => loadDirectory(root));
+      els.breadcrumbs.appendChild(wsBtn);
+
+      let acc = root;
+      subParts.forEach((part, idx) => {
+        const s = document.createElement('span');
+        s.className = 'fm-crumb-sep';
+        s.textContent = '›';
+        els.breadcrumbs.appendChild(s);
+        acc = joinPath(acc, part);
+        const target = acc;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `fm-crumb${idx === subParts.length - 1 ? ' active' : ''}`;
+        btn.textContent = part;
+        btn.addEventListener('click', () => loadDirectory(target));
+        els.breadcrumbs.appendChild(btn);
+      });
+      els.breadcrumbs.scrollLeft = els.breadcrumbs.scrollWidth;
+      return;
+    }
+
     const parts = fullPath.split(sep).filter(Boolean);
 
     if (!isWin) {
@@ -1375,18 +1443,25 @@
   els.btnGitPush?.addEventListener('click', () => runGitCommit(true));
 
   els.btnMobileAdd.addEventListener('click', () => {
-    openSheet(`Thư mục: ${state.currentDir.split(/[/\\]/).filter(Boolean).pop() || '/'}`, [
+    const isExt = isCurrentAgentExtended();
+    const items = [
       { icon: '📁', label: 'Tạo thư mục mới', onClick: promptNewFolder },
       { icon: '📄', label: 'Tạo file mới', onClick: promptNewFile },
       { icon: '⬆', label: 'Upload file lớn (tối đa 512MB)', onClick: () => els.uploadInput.click() },
-      { icon: '📦', label: 'Nén & tải thư mục hiện tại (.zip)', onClick: () => downloadFolderZip(state.currentDir) },
-      { icon: '🌿', label: 'Xem Git Status / Diff / Commit', onClick: openGitModal },
-      { icon: '💬', label: 'Mở Chat AGY tại thư mục này', onClick: () => openInChat(state.currentDir) },
-    ]);
+    ];
+    if (!isExt) {
+      items.push({ icon: '📦', label: 'Nén & tải thư mục hiện tại (.zip)', onClick: () => downloadFolderZip(state.currentDir) });
+      items.push({ icon: '🌿', label: 'Xem Git Status / Diff / Commit', onClick: openGitModal });
+    }
+    items.push({ icon: '💬', label: isExt ? 'Chat AGY với thiết bị B' : 'Mở Chat AGY tại thư mục này', onClick: () => openInChat(state.currentDir) });
+    openSheet(`Thư mục: ${state.currentDir.split(/[/\\]/).filter(Boolean).pop() || '/'}`, items);
   });
 
   // Path & Breadcrumbs
-  els.btnUp.addEventListener('click', () => loadDirectory(state.parentDir || '/'));
+  els.btnUp.addEventListener('click', () => {
+    if (els.btnUp.disabled) return;
+    loadDirectory(state.parentDir || state.workspaceRoot || '/');
+  });
   els.btnRefresh.addEventListener('click', () => loadDirectory(state.currentDir));
   els.btnCopyPath.addEventListener('click', () => copyText(state.currentDir, 'Đã copy đường dẫn thư mục!'));
   els.btnEditPath.addEventListener('click', () => {

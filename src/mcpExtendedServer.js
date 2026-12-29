@@ -8,6 +8,7 @@ const config = require('./config');
 const agentKeyStore = require('./agentKeyStore');
 const agentHub = require('./agentHub');
 const bridgeService = require('./bridgeService');
+const workspaceJail = require('./workspaceJail');
 
 const MCP_PROTOCOL_VERSION = '2025-03-26';
 const LOCAL_SECRET_FILE = path.join(config.dataDir, 'local_mcp_secret');
@@ -135,7 +136,7 @@ const TOOL_DEFINITIONS = [
   {
     name: 'extended_list_files',
     description:
-      'List files and directories on the attached Extended Device (Android/PC B). Defaults to the active workspace directory if path is omitted.',
+      'List files and directories inside the configured Workspace (and its subdirectories only) on the attached Extended Device (Android/PC B). Defaults to the active workspace directory if path is omitted.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -146,7 +147,7 @@ const TOOL_DEFINITIONS = [
   {
     name: 'extended_read_file',
     description:
-      'Read a file from the attached Extended Device (Android/PC B). For image files (PNG/JPG/WEBP/GIF <= 4MB), returns the image directly for visual inspection; otherwise returns UTF-8 text.',
+      'Read a file strictly inside the configured Workspace (or its subdirectories) on the attached Extended Device (Android/PC B). For image files (PNG/JPG/WEBP/GIF <= 4MB), returns the image directly for visual inspection; otherwise returns UTF-8 text.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -157,7 +158,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'extended_write_file',
-    description: 'Write or create a UTF-8 text file on the attached Extended Device (Android/PC B).',
+    description: 'Write or create a UTF-8 text file strictly inside the configured Workspace (or its subdirectories) on the attached Extended Device (Android/PC B).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -169,7 +170,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'extended_file_ops',
-    description: 'Perform file/folder operations on the attached Extended Device B: mkdir, rename, delete, or search.',
+    description: 'Perform file/folder operations strictly inside the configured Workspace (and its subdirectories) on the attached Extended Device B: mkdir, rename, delete, or search.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -261,6 +262,21 @@ async function executeToolCall(authCtx, toolName, args = {}) {
 
   const { agent, workspaceCwd } = target;
   const aid = agent.agentId;
+  // Authoritative jail root is ALWAYS the Extended Device's configured defaultCwd!
+  const jailRoot = String(agent.defaultCwd || workspaceCwd || '').trim();
+  let effectiveCwd = jailRoot;
+  if (workspaceCwd && jailRoot) {
+    try {
+      effectiveCwd = workspaceJail.resolveInsideWorkspace(jailRoot, workspaceCwd, { allowRoot: true });
+    } catch {
+      effectiveCwd = jailRoot;
+    }
+  }
+  const callJailedRpc = async (method, rawParams = {}, timeoutMs = 25000) => {
+    const safeParams = workspaceJail.sanitizeExtendedRpcParams(jailRoot, method, rawParams);
+    const res = await agentHub.callRpc(aid, method, safeParams, timeoutMs);
+    return workspaceJail.clampExtendedResponse(jailRoot, method, res);
+  };
   const record = (action, msg) => {
     agentHub.recordEvent({
       level: 'info',
@@ -275,7 +291,7 @@ async function executeToolCall(authCtx, toolName, args = {}) {
 
   try {
     if (toolName === 'extended_status') {
-      const info = await agentHub.callRpc(aid, 'get_system_info', {}, 20000);
+      const info = await callJailedRpc('get_system_info', {}, 20000);
       return {
         isError: false,
         content: [
@@ -290,7 +306,8 @@ async function executeToolCall(authCtx, toolName, args = {}) {
                 agentVersion: agent.agentVersion,
                 buildCommit: agent.buildCommit,
                 parentAgentId: agent.parentAgentId,
-                activeWorkspace: workspaceCwd,
+                workspaceRoot: jailRoot,
+                activeWorkspace: effectiveCwd,
                 capabilities: agent.capabilities,
                 systemInfo: info,
               },
@@ -303,15 +320,14 @@ async function executeToolCall(authCtx, toolName, args = {}) {
     }
 
     if (toolName === 'extended_list_files') {
-      const dir = String(args.path || workspaceCwd || '').trim();
-      const data = await agentHub.callRpc(aid, 'list_files', { path: dir }, 20000);
-      record('list_files', `MCP list_files ${dir || '(workspace)'}`);
+      const dir = String(args.path || effectiveCwd || '').trim();
+      const data = await callJailedRpc('list_files', { path: dir }, 20000);
+      record('list_files', `MCP list_files ${data.path || '(workspace)'}`);
       return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
     }
 
     if (toolName === 'extended_read_file') {
-      const fp = String(args.path || '').trim();
-      if (!fp) throw new Error('Thiếu tham số path.');
+      const fp = workspaceJail.resolveInsideWorkspace(jailRoot, String(args.path || '').trim(), { allowRoot: false });
       const ext = path.extname(fp).toLowerCase();
       const imgMime = IMAGE_MIME_BY_EXT[ext];
       if (imgMime) {
@@ -320,7 +336,7 @@ async function executeToolCall(authCtx, toolName, args = {}) {
         let offset = 0;
         let totalSize = 0;
         while (offset < 4 * 1024 * 1024) {
-          const part = await agentHub.callRpc(aid, 'read_file_chunk', { path: fp, offset, length: 1024 * 1024 }, 25000);
+          const part = await callJailedRpc('read_file_chunk', { path: fp, offset, length: 1024 * 1024 }, 25000);
           totalSize = Number(part.totalSize || 0);
           if (totalSize > 4 * 1024 * 1024) {
             throw new Error(`Ảnh quá lớn để trả trực tiếp qua MCP (${(totalSize / 1048576).toFixed(1)}MB > 4MB).`);
@@ -341,7 +357,7 @@ async function executeToolCall(authCtx, toolName, args = {}) {
         };
       }
 
-      const data = await agentHub.callRpc(aid, 'read_file_preview', { path: fp }, 20000);
+      const data = await callJailedRpc('read_file_preview', { path: fp }, 20000);
       record('read_file', `MCP read_file ${path.basename(fp)}`);
       return {
         isError: false,
@@ -355,9 +371,8 @@ async function executeToolCall(authCtx, toolName, args = {}) {
     }
 
     if (toolName === 'extended_write_file') {
-      const fp = String(args.path || '').trim();
-      if (!fp) throw new Error('Thiếu tham số path.');
-      const data = await agentHub.callRpc(aid, 'write_file_content', { path: fp, content: String(args.content ?? '') }, 25000);
+      const fp = workspaceJail.resolveInsideWorkspace(jailRoot, String(args.path || '').trim(), { allowRoot: false });
+      const data = await callJailedRpc('write_file_content', { path: fp, content: String(args.content ?? '') }, 25000);
       record('write_file', `MCP write_file ${path.basename(fp)}`);
       return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
     }
@@ -366,13 +381,13 @@ async function executeToolCall(authCtx, toolName, args = {}) {
       const action = String(args.action || '').trim();
       let data;
       if (action === 'mkdir') {
-        data = await agentHub.callRpc(aid, 'mkdir_path', { dir: args.dir || workspaceCwd, name: args.name }, 20000);
+        data = await callJailedRpc('mkdir_path', { dir: args.dir || effectiveCwd, name: args.name }, 20000);
       } else if (action === 'rename') {
-        data = await agentHub.callRpc(aid, 'rename_path', { oldPath: args.oldPath, newPath: args.newPath }, 20000);
+        data = await callJailedRpc('rename_path', { oldPath: args.oldPath, newPath: args.newPath }, 20000);
       } else if (action === 'delete') {
-        data = await agentHub.callRpc(aid, 'delete_path', { path: args.path }, 20000);
+        data = await callJailedRpc('delete_path', { path: args.path }, 20000);
       } else if (action === 'search') {
-        data = await agentHub.callRpc(aid, 'search_files', { dir: args.dir || workspaceCwd, q: args.query || '' }, 25000);
+        data = await callJailedRpc('search_files', { dir: args.dir || effectiveCwd, q: args.query || '' }, 25000);
       } else {
         throw new Error(`action không hợp lệ: ${action}`);
       }
@@ -383,11 +398,11 @@ async function executeToolCall(authCtx, toolName, args = {}) {
     if (toolName === 'extended_camera_capture') {
       const action = String(args.action || 'capture').trim();
       if (action === 'list') {
-        const data = await agentHub.callRpc(aid, 'camera_list', {}, 20000);
+        const data = await callJailedRpc('camera_list', {}, 20000);
         return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
       }
       const facing = args.facing === 'front' ? 'front' : 'back';
-      const data = await agentHub.callRpc(aid, 'camera_capture', { facing, dir: args.dir || workspaceCwd }, 60000);
+      const data = await callJailedRpc('camera_capture', { facing, dir: args.dir || effectiveCwd }, 60000);
       record('camera_capture', `MCP camera_capture (${facing}) -> ${data.filename || data.path}`);
       const content = [
         {
@@ -408,13 +423,12 @@ async function executeToolCall(authCtx, toolName, args = {}) {
     if (toolName === 'extended_browser') {
       const action = String(args.action || '').trim();
       if (action === 'open') {
-        const data = await agentHub.callRpc(aid, 'browser_open', { url: args.url }, 20000);
+        const data = await callJailedRpc('browser_open', { url: args.url }, 20000);
         record('browser_open', `MCP browser_open ${args.url}`);
         return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
       }
       if (action === 'fetch') {
-        const data = await agentHub.callRpc(
-          aid,
+        const data = await callJailedRpc(
           'browser_fetch',
           { url: args.url, method: args.method || 'GET', body: args.body },
           35000
@@ -423,12 +437,12 @@ async function executeToolCall(authCtx, toolName, args = {}) {
         return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
       }
       if (action === 'eval') {
-        const data = await agentHub.callRpc(aid, 'browser_eval', { script: args.script || '' }, 25000);
+        const data = await callJailedRpc('browser_eval', { script: args.script || '' }, 25000);
         record('browser_eval', 'MCP browser_eval');
         return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
       }
       if (action === 'screenshot') {
-        const data = await agentHub.callRpc(aid, 'browser_screenshot', { url: args.url || '', dir: args.dir || workspaceCwd }, 45000);
+        const data = await callJailedRpc('browser_screenshot', { url: args.url || '', dir: args.dir || effectiveCwd }, 45000);
         record('browser_screenshot', `MCP browser_screenshot -> ${data.path}`);
         const content = [{ type: 'text', text: `WebView screenshot saved on "${agent.name}": ${data.path} (${data.size} bytes)` }];
         if (data.previewBase64) {
@@ -443,12 +457,11 @@ async function executeToolCall(authCtx, toolName, args = {}) {
       const action = String(args.action || 'list').trim();
       let data;
       if (action === 'list') {
-        data = await agentHub.callRpc(aid, 'usb_otg_list', {}, 20000);
+        data = await callJailedRpc('usb_otg_list', {}, 20000);
       } else if (action === 'request_permission') {
-        data = await agentHub.callRpc(aid, 'usb_otg_request_permission', { deviceName: args.deviceName || '' }, 20000);
+        data = await callJailedRpc('usb_otg_request_permission', { deviceName: args.deviceName || '' }, 20000);
       } else if (action === 'send') {
-        data = await agentHub.callRpc(
-          aid,
+        data = await callJailedRpc(
           'usb_otg_send',
           {
             deviceName: args.deviceName || '',
@@ -469,7 +482,7 @@ async function executeToolCall(authCtx, toolName, args = {}) {
     if (toolName === 'extended_shell') {
       const cmd = String(args.command || '').trim();
       if (!cmd) throw new Error('Thiếu tham số command.');
-      const data = await agentHub.callRpc(aid, 'exec_shell', { command: cmd, cwd: args.cwd || workspaceCwd }, 65000);
+      const data = await callJailedRpc('exec_shell', { command: cmd, cwd: args.cwd || effectiveCwd }, 65000);
       record('shell', `MCP shell: ${cmd.slice(0, 60)}`);
       return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
     }
@@ -507,7 +520,7 @@ async function handleJsonRpcMessage(authCtx, msg) {
         },
         serverInfo: {
           name: 'myai-extended',
-          version: '1.5.0',
+          version: '1.5.1',
         },
       },
     };

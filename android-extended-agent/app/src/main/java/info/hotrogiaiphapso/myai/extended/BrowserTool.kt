@@ -146,7 +146,7 @@ class BrowserTool(
         if (!latch.await(12, TimeUnit.SECONDS)) throw IllegalStateException("Chụp WebView timeout.")
         errRef.get()?.let { throw it }
         val png = bytesRef.get() ?: throw IllegalStateException("Không chụp được ảnh WebView.")
-        val baseDir = if (!targetDir.isNullOrBlank()) File(targetDir) else fileTools.workspaceRoot()
+        val baseDir = fileTools.resolveSafePath(targetDir, allowRoot = true)
         val outDir = File(baseDir, ".myai-captures").apply { mkdirs() }
         val outFile = File(outDir, "webview-${System.currentTimeMillis()}.png")
         outFile.writeBytes(png)

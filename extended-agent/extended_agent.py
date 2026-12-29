@@ -55,10 +55,10 @@ except Exception:
 
 try:
     import build_info  # type: ignore
-    EXTENDED_VERSION = getattr(build_info, "BUILD_VERSION", "1.4.0")
+    EXTENDED_VERSION = getattr(build_info, "BUILD_VERSION", "1.5.1")
     BUILD_COMMIT = getattr(build_info, "BUILD_COMMIT", "dev")
 except Exception:
-    EXTENDED_VERSION = "1.4.0"
+    EXTENDED_VERSION = "1.5.1"
     BUILD_COMMIT = "dev"
 
 IS_WINDOWS = sys.platform.startswith("win")
@@ -213,6 +213,22 @@ class ExtendedRuntime:
             p.mkdir(parents=True, exist_ok=True)
         return p
 
+    def resolve_safe_path(self, raw_path: str = "", allow_root: bool = True) -> Path:
+        root = self.workspace_root()
+        clean = str(raw_path or "").strip()
+        if not clean:
+            target = root
+        else:
+            p = Path(clean).expanduser()
+            target = (p if p.is_absolute() else (root / p)).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            raise PermissionError(f"Truy cập bị từ chối: Đường dẫn nằm ngoài phạm vi Workspace cho phép ({root}).")
+        if target == root and not allow_root:
+            raise PermissionError(f"Không được phép thao tác trực tiếp lên thư mục gốc Workspace ({root}).")
+        return target
+
     def capabilities(self) -> List[str]:
         return ["files", "browser", "camera", "usb_otg", "shell"]
 
@@ -258,9 +274,10 @@ class ExtendedRuntime:
             "pm2": [],
         }
 
-    # --- Files & Workspace ---
+    # --- Files & Workspace (strictly jailed to workspace_root and its subdirectories) ---
     def list_files(self, dir_path: str = "") -> Dict[str, Any]:
-        target = Path(dir_path or str(self.workspace_root())).expanduser().resolve()
+        root = self.workspace_root()
+        target = self.resolve_safe_path(dir_path, allow_root=True)
         if not target.exists() or not target.is_dir():
             raise ValueError(f"Thư mục không tồn tại: {target}")
         entries = []
@@ -278,10 +295,15 @@ class ExtendedRuntime:
             except Exception:
                 continue
         entries.sort(key=lambda x: (not x["isDir"], x["name"].lower()))
-        return {"path": str(target), "parent": str(target.parent), "entries": entries[:500]}
+        parent = root if target == root else target.parent
+        try:
+            parent.relative_to(root)
+        except ValueError:
+            parent = root
+        return {"path": str(target), "parent": str(parent), "entries": entries[:500]}
 
     def read_file_preview(self, file_path: str) -> Dict[str, Any]:
-        target = Path(file_path or "").expanduser().resolve()
+        target = self.resolve_safe_path(file_path, allow_root=False)
         if not target.exists() or not target.is_file():
             raise ValueError("File không tồn tại.")
         size = target.stat().st_size
@@ -291,39 +313,39 @@ class ExtendedRuntime:
         return {"path": str(target), "size": size, "truncated": size > max_bytes, "content": raw.decode("utf-8", errors="replace")}
 
     def write_file_content(self, file_path: str, content: str) -> Dict[str, Any]:
-        target = Path(file_path or "").expanduser().resolve()
+        target = self.resolve_safe_path(file_path, allow_root=False)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(str(content or ""), encoding="utf-8")
         return {"path": str(target), "size": target.stat().st_size, "savedAt": iso_now()}
 
     def create_file(self, dir_path: str, name: str, content: str = "") -> Dict[str, Any]:
-        base = Path(dir_path or str(self.workspace_root())).expanduser().resolve()
-        clean = Path(str(name or "")).name
-        if not clean or clean in (".", ".."):
+        base = self.resolve_safe_path(dir_path, allow_root=True)
+        clean = str(name or "").strip()
+        if not clean or clean in (".", "..") or "/" in clean or "\\" in clean:
             raise ValueError("Tên file không hợp lệ.")
-        out = base / clean
+        out = self.resolve_safe_path(str(base / clean), allow_root=False)
         out.write_text(str(content or ""), encoding="utf-8")
         return {"path": str(out), "size": out.stat().st_size}
 
     def mkdir_path(self, dir_path: str, name: str) -> Dict[str, Any]:
-        base = Path(dir_path or str(self.workspace_root())).expanduser().resolve()
-        clean = Path(str(name or "")).name
-        if not clean or clean in (".", ".."):
+        base = self.resolve_safe_path(dir_path, allow_root=True)
+        clean = str(name or "").strip()
+        if not clean or clean in (".", "..") or "/" in clean or "\\" in clean:
             raise ValueError("Tên thư mục không hợp lệ.")
-        out = base / clean
+        out = self.resolve_safe_path(str(base / clean), allow_root=False)
         out.mkdir(parents=True, exist_ok=True)
         return {"path": str(out)}
 
     def rename_path(self, old_path: str, new_path: str) -> Dict[str, Any]:
-        src = Path(old_path or "").expanduser().resolve()
-        dst = Path(new_path or "").expanduser().resolve()
+        src = self.resolve_safe_path(old_path, allow_root=False)
+        dst = self.resolve_safe_path(new_path, allow_root=False)
         if not src.exists():
             raise ValueError("Đường dẫn nguồn không tồn tại.")
         src.rename(dst)
         return {"oldPath": str(src), "newPath": str(dst)}
 
     def delete_path(self, target_path: str) -> Dict[str, Any]:
-        t = Path(target_path or "").expanduser().resolve()
+        t = self.resolve_safe_path(target_path, allow_root=False)
         if not t.exists():
             raise ValueError("Đường dẫn không tồn tại.")
         if t.is_dir():
@@ -333,7 +355,8 @@ class ExtendedRuntime:
         return {"deleted": True, "path": str(t)}
 
     def search_files(self, dir_path: str, query: str) -> Dict[str, Any]:
-        base = Path(dir_path or str(self.workspace_root())).expanduser().resolve()
+        root = self.workspace_root()
+        base = self.resolve_safe_path(dir_path, allow_root=True)
         q = str(query or "").strip().lower()
         if not q:
             return {"root": str(base), "query": "", "results": [], "truncated": False}
@@ -349,6 +372,10 @@ class ExtendedRuntime:
             except Exception:
                 continue
             for entry in it:
+                try:
+                    entry.resolve().relative_to(root)
+                except Exception:
+                    continue
                 if q in entry.name.lower():
                     try:
                         st = entry.stat()
@@ -370,9 +397,9 @@ class ExtendedRuntime:
         raw_b64 = re.sub(r"^data:[^;]+;base64,", "", str(data_base64 or ""))
         buf = base64.b64decode(raw_b64) if raw_b64 else b""
         safe = re.sub(r"[^\w.\-() ]+", "_", Path(str(filename or "upload.bin")).name).strip()[:120] or "upload.bin"
-        dest = Path(target_dir or str(self.workspace_root())).expanduser().resolve()
+        dest = self.resolve_safe_path(target_dir, allow_root=True)
         dest.mkdir(parents=True, exist_ok=True)
-        out = dest / safe
+        out = self.resolve_safe_path(str(dest / safe), allow_root=False)
         out.write_bytes(buf)
         return {"path": str(out), "filename": safe, "size": len(buf), "savedAt": iso_now()}
 
@@ -391,14 +418,14 @@ class ExtendedRuntime:
             if idx < total - 1:
                 return {"done": False, "uploadId": uid, "chunkIndex": idx, "receivedBytes": sz}
             safe = re.sub(r"[^\w.\-() ]+", "_", Path(str(params.get("filename") or "upload.bin")).name).strip()[:120] or "upload.bin"
-            dest = Path(str(params.get("targetDir") or self.workspace_root())).expanduser().resolve()
+            dest = self.resolve_safe_path(str(params.get("targetDir") or ""), allow_root=True)
             dest.mkdir(parents=True, exist_ok=True)
-            out = dest / safe
+            out = self.resolve_safe_path(str(dest / safe), allow_root=False)
             shutil.move(str(part), str(out))
         return {"done": True, "path": str(out), "filename": safe, "size": sz}
 
     def read_file_chunk(self, file_path: str, offset: int = 0, length: int = 1048576) -> Dict[str, Any]:
-        target = Path(file_path or "").expanduser().resolve()
+        target = self.resolve_safe_path(file_path, allow_root=False)
         if not target.exists() or not target.is_file():
             raise ValueError("File không tồn tại.")
         total = target.stat().st_size
@@ -461,7 +488,7 @@ class ExtendedRuntime:
         url = str(params.get("url") or "").strip()
         if not url.startswith(("http://", "https://")):
             raise ValueError("Cần URL hợp lệ để chụp màn hình trình duyệt.")
-        out_dir = Path(str(params.get("dir") or self.workspace_root())).expanduser().resolve() / ".myai-captures"
+        out_dir = self.resolve_safe_path(str(params.get("dir") or ""), allow_root=True) / ".myai-captures"
         out_dir.mkdir(parents=True, exist_ok=True)
         out_file = out_dir / f"browser-{int(time.time() * 1000)}.png"
         candidates = (
@@ -495,7 +522,7 @@ class ExtendedRuntime:
         return {"cameras": cams, "note": "Hỗ trợ chụp qua OpenCV (cv2) hoặc ffmpeg trên Desktop."}
 
     def camera_capture(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        out_dir = Path(str(params.get("dir") or self.workspace_root())).expanduser().resolve() / ".myai-captures"
+        out_dir = self.resolve_safe_path(str(params.get("dir") or ""), allow_root=True) / ".myai-captures"
         out_dir.mkdir(parents=True, exist_ok=True)
         out_file = out_dir / f"cam-{int(time.time() * 1000)}.jpg"
         try:
@@ -567,7 +594,7 @@ class ExtendedRuntime:
         cmd = str(command or "").strip()
         if not cmd:
             raise ValueError("Lệnh không được để trống.")
-        run_cwd = Path(cwd or str(self.workspace_root())).expanduser().resolve()
+        run_cwd = self.resolve_safe_path(cwd, allow_root=True)
         if not run_cwd.is_dir():
             run_cwd = self.workspace_root()
         t0 = time.time()
@@ -720,6 +747,8 @@ class ExtendedWsClient:
         try:
             data = await asyncio.to_thread(self.runtime.dispatch_rpc, method, params)
             await ws.send(json.dumps({"type": "rpc_res", "reqId": req_id, "ok": True, "data": data}))
+        except PermissionError as e:
+            await ws.send(json.dumps({"type": "rpc_res", "reqId": req_id, "ok": False, "error": str(e), "statusCode": 403}))
         except Exception as e:
             await ws.send(json.dumps({"type": "rpc_res", "reqId": req_id, "ok": False, "error": str(e), "statusCode": 400}))
 

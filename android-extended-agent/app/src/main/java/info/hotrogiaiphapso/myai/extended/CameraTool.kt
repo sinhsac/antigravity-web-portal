@@ -145,7 +145,7 @@ class CameraTool(private val context: Context, private val fileTools: FileWorksp
             errRef.get()?.let { throw it }
             val jpegBytes = imageBytesRef.get() ?: throw IllegalStateException("Không thu được dữ liệu ảnh JPEG.")
 
-            val baseDir = if (!targetDir.isNullOrBlank()) File(targetDir) else fileTools.workspaceRoot()
+            val baseDir = fileTools.resolveSafePath(targetDir, allowRoot = true)
             val outDir = File(baseDir, ".myai-captures").apply { mkdirs() }
             val outFile = File(outDir, "cam-${facingPref}-${System.currentTimeMillis()}.jpg")
             outFile.writeBytes(jpegBytes)

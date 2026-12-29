@@ -2,6 +2,22 @@
 
 Mọi thay đổi quan trọng của **Antigravity Web Portal & MyAI PC Agent** đều được ghi nhận tại đây và tự động đính kèm vào phần mô tả của **GitHub Releases**.
 
+## [v1.5.1] - 2026-12-29
+
+### 🔒 Vá lỗi bảo mật Workspace Jail (Phòng thủ đa lớp: Server + MCP + `/files` + Android + Desktop B)
+- **Khóa chặt mọi thao tác đọc/ghi/duyệt/xóa/tải/upload/chụp ảnh trong thư mục Workspace đã cấu hình và các thư mục con của nó:**
+  - Tạo module `src/workspaceJail.js` xác thực đường dẫn cho cả POSIX (Android/Linux/macOS) và Windows, chặn hoàn toàn `..` path traversal, prefix spoofing (`/Download` vs `/Download2`), đọc/ghi ngoài thư mục gốc, và cấm xóa/đổi tên chính thư mục gốc Workspace.
+  - Áp dụng bắt buộc trên toàn bộ lớp Server (`server.js` — `/api/system/*`, `/api/extended/rpc`, `/api/bridge/extended/*`, `/api/chat/stream`) và MCP Server (`src/mcpExtendedServer.js` — tất cả tool `extended_*`), luôn lấy `defaultCwd` của thiết bị B làm gốc Workspace chuẩn.
+  - Củng cố phòng thủ trực tiếp trên thiết bị B bằng chuẩn hóa canonical path (chặn cả symlink thoát ra ngoài Workspace): `FileWorkspaceTools.kt`, `CameraTool.kt`, `BrowserTool.kt` trên Android và `extended_agent.py` trên Desktop.
+- **Khóa giao diện `/files` trong phạm vi Workspace trên Extended Agent:**
+  - Giới hạn Breadcrumbs bắt đầu từ `🏠 <Workspace>`, vô hiệu hóa nút `⬆ Lên` tại thư mục gốc Workspace và gỡ bỏ các lối tắt ngoài Workspace (`/Download`, `/DCIM`, `/etc`, `/var/log`, `/`).
+
+### 📁 Trình quản lý File (`/files`) cho Extended Agent & Vòng đời MCP tự động
+- **Duyệt & chỉnh sửa file trực tiếp trên Extended Agent tại `/files`:** Tự động hiển thị thiết bị Extended (Android / PC B) khi online (và tự ẩn/chuyển về máy chính khi ngắt kết nối).
+- **Tự động bật/tắt MCP `myai-extended`:** Khi Extended Agent kết nối sẽ tự chạy `agy mcp enable myai-extended` và trả đủ 9 tools; khi ngắt kết nối sẽ tự ẩn tool ngay và tự `agy mcp disable myai-extended` sau 15 giây debounce.
+
+---
+
 ## [v1.5.0] - 2026-12-29
 
 ### 🚀 Streamable HTTP MCP Server (`myai-extended` — `/api/mcp/extended`)

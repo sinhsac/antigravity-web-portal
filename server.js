@@ -18,6 +18,7 @@ const agentKeyStore = require('./src/agentKeyStore');
 const agentHub = require('./src/agentHub');
 const bridgeService = require('./src/bridgeService');
 const mcpExtendedServer = require('./src/mcpExtendedServer');
+const workspaceJail = require('./src/workspaceJail');
 const notifyService = require('./src/notifyService');
 const queueAndCron = require('./src/queueAndCronService');
 const p2psyncService = require('./src/p2psyncService');
@@ -115,11 +116,25 @@ function resolveTargetAgent(req, res) {
   return { type: 'remote', id: remote.agentId, agent: remote };
 }
 
+/**
+ * Call an RPC on a remote agent. When the target is an Extended Agent, strictly enforce
+ * the workspace jail on all path parameters and clamp returned paths/workspaces to defaultCwd.
+ */
+async function callTargetRpc(target, method, rawParams = {}, timeoutMs = 30000) {
+  const isExt = target.type === 'remote' && target.agent?.agentType === 'extended';
+  const jailRoot = isExt ? String(target.agent.defaultCwd || '').trim() : '';
+  const safeParams = isExt
+    ? workspaceJail.sanitizeExtendedRpcParams(jailRoot, method, rawParams)
+    : rawParams;
+  const data = await agentHub.callRpc(target.id, method, safeParams, timeoutMs);
+  return isExt ? workspaceJail.clampExtendedResponse(jailRoot, method, data) : data;
+}
+
 // ============================================================
 // Public Health & Auth Proxy (hotrogiaiphapso.info JWT API)
 // ============================================================
 
-const PORTAL_VERSION = '1.5.0';
+const PORTAL_VERSION = '1.5.1';
 
 app.get('/api/health', (_req, res) => {
   res.json({
@@ -343,7 +358,7 @@ app.post('/api/extended/rpc', auth.requireAuth, async (req, res) => {
   }
   try {
     const timeoutMs = method.startsWith('camera_') || method.startsWith('browser_') || method === 'exec_shell' ? 65000 : 30000;
-    const data = await agentHub.callRpc(target.id, method, params, timeoutMs);
+    const data = await callTargetRpc(target, method, params, timeoutMs);
     agentHub.recordEvent({
       level: 'info',
       agentId: target.id,
@@ -406,6 +421,7 @@ app.post('/api/bridge/extended/rpc', requireBridgeAuth, async (req, res) => {
   }
 
   const sess = req.bridgeSession;
+  const jailRoot = String(req.extendedAgent.defaultCwd || sess.extendedCwd || '').trim();
   if (!params.path && !params.dir && !params.cwd && sess.extendedCwd) {
     if (method === 'list_files') params.path = sess.extendedCwd;
     if (method === 'search_files' || method === 'camera_capture' || method === 'browser_screenshot') params.dir = sess.extendedCwd;
@@ -413,8 +429,10 @@ app.post('/api/bridge/extended/rpc', requireBridgeAuth, async (req, res) => {
   }
 
   try {
+    const safeParams = workspaceJail.sanitizeExtendedRpcParams(jailRoot, method, params);
     const timeoutMs = method.startsWith('camera_') || method.startsWith('browser_') || method === 'exec_shell' ? 70000 : 35000;
-    const data = await agentHub.callRpc(sess.extendedAgentId, method, params, timeoutMs);
+    const rawData = await agentHub.callRpc(sess.extendedAgentId, method, safeParams, timeoutMs);
+    const data = workspaceJail.clampExtendedResponse(jailRoot, method, rawData);
     agentHub.recordEvent({
       level: 'info',
       agentId: sess.extendedAgentId,
@@ -434,12 +452,14 @@ app.get('/api/bridge/extended/download', requireBridgeAuth, async (req, res) => 
   const filePath = String(req.query.path || '').trim();
   if (!filePath) return res.status(400).json({ error: 'Thiếu tham số path.' });
   const agentId = req.bridgeSession.extendedAgentId;
+  const jailRoot = String(req.extendedAgent.defaultCwd || '').trim();
   try {
+    const safePath = workspaceJail.resolveInsideWorkspace(jailRoot, filePath, { allowRoot: false });
     let offset = 0;
     const chunkLen = 1024 * 1024;
     let headersSent = false;
     while (true) {
-      const part = await agentHub.callRpc(agentId, 'read_file_chunk', { path: filePath, offset, length: chunkLen }, 30000);
+      const part = await agentHub.callRpc(agentId, 'read_file_chunk', { path: safePath, offset, length: chunkLen }, 30000);
       const buf = Buffer.from(String(part.dataBase64 || ''), 'base64');
       if (!headersSent) {
         headersSent = true;
@@ -461,18 +481,15 @@ app.get('/api/bridge/extended/download', requireBridgeAuth, async (req, res) => 
 app.post('/api/bridge/extended/upload', requireBridgeAuth, async (req, res) => {
   const { dir, filename, dataBase64 } = req.body || {};
   const sess = req.bridgeSession;
+  const jailRoot = String(req.extendedAgent.defaultCwd || '').trim();
   try {
-    const data = await agentHub.callRpc(
-      sess.extendedAgentId,
-      'upload_file',
-      {
-        targetDir: dir || sess.extendedCwd || req.extendedAgent.defaultCwd || '',
-        filename,
-        dataBase64,
-        isChatAttachment: false,
-      },
-      35000
-    );
+    const safeParams = workspaceJail.sanitizeExtendedRpcParams(jailRoot, 'upload_file', {
+      targetDir: dir || sess.extendedCwd || req.extendedAgent.defaultCwd || '',
+      filename,
+      dataBase64,
+      isChatAttachment: false,
+    });
+    const data = await agentHub.callRpc(sess.extendedAgentId, 'upload_file', safeParams, 35000);
     res.status(201).json({ ok: true, data });
   } catch (err) {
     res.status(err.statusCode || 400).json({ error: err.message });
@@ -1153,7 +1170,14 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
   if (extAgent) {
     const proto = req.headers['x-forwarded-proto'] === 'https' || req.secure ? 'https' : 'http';
     const host = req.headers.host || 'myai.hotrogiaiphapso.info';
-    const cleanExtCwd = String(extendedCwd || extAgent.defaultCwd || '').trim();
+    let cleanExtCwd = String(extAgent.defaultCwd || '').trim();
+    if (extendedCwd && String(extendedCwd).trim() && cleanExtCwd) {
+      try {
+        cleanExtCwd = workspaceJail.resolveInsideWorkspace(cleanExtCwd, extendedCwd, { allowRoot: true });
+      } catch {
+        // Clamp out-of-workspace hint safely back to authoritative workspace root
+      }
+    }
     bridgeService.setActiveExtendedContext(target.id, {
       extendedAgentId: extAgent.agentId,
       extendedCwd: cleanExtCwd,
@@ -1270,8 +1294,8 @@ app.post('/api/chat/upload', auth.requireAuth, async (req, res) => {
   try {
     const { filename, dataBase64, cwd } = req.body || {};
     if (target.type === 'remote') {
-      const result = await agentHub.callRpc(
-        target.id,
+      const result = await callTargetRpc(
+        target,
         'upload_file',
         { targetDir: cwd || target.agent.defaultCwd || '', filename, dataBase64, isChatAttachment: true },
         30000
@@ -1398,7 +1422,7 @@ app.get('/api/system/info', auth.requireAuth, async (req, res) => {
   if (!target) return;
   try {
     if (target.type === 'remote') {
-      const info = await agentHub.callRpc(target.id, 'get_system_info', {}, 20000);
+      const info = await callTargetRpc(target, 'get_system_info', {}, 20000);
       return res.json(info);
     }
     const info = await systemService.getSystemInfo();
@@ -1414,7 +1438,7 @@ app.post('/api/system/exec', auth.requireAuth, async (req, res) => {
   try {
     const { command, cwd } = req.body || {};
     if (target.type === 'remote') {
-      const result = await agentHub.callRpc(target.id, 'exec_shell', { command, cwd }, 70000);
+      const result = await callTargetRpc(target, 'exec_shell', { command, cwd }, 70000);
       agentHub.recordEvent({
         level: 'info',
         agentId: target.id,
@@ -1439,7 +1463,7 @@ app.get('/api/system/files', auth.requireAuth, async (req, res) => {
   try {
     const dir = String(req.query.path || '');
     if (target.type === 'remote') {
-      const data = await agentHub.callRpc(target.id, 'list_files', { path: dir }, 15000);
+      const data = await callTargetRpc(target, 'list_files', { path: dir }, 15000);
       return res.json(data);
     }
     res.json(systemService.listDirectory(dir || config.defaultCwd));
@@ -1454,7 +1478,7 @@ app.get('/api/system/file-preview', auth.requireAuth, async (req, res) => {
   try {
     const filePath = String(req.query.path || '');
     if (target.type === 'remote') {
-      const data = await agentHub.callRpc(target.id, 'read_file_preview', { path: filePath }, 15000);
+      const data = await callTargetRpc(target, 'read_file_preview', { path: filePath }, 15000);
       return res.json(data);
     }
     res.json(systemService.readFilePreview(filePath));
@@ -1469,7 +1493,7 @@ app.post('/api/system/file-save', auth.requireAuth, async (req, res) => {
   try {
     const { path: filePath, content } = req.body || {};
     if (target.type === 'remote') {
-      const data = await agentHub.callRpc(target.id, 'write_file_content', { path: filePath, content }, 20000);
+      const data = await callTargetRpc(target, 'write_file_content', { path: filePath, content }, 20000);
       return res.json(data);
     }
     res.json(systemService.writeFileContent(filePath, content));
@@ -1484,8 +1508,8 @@ app.post('/api/system/file-upload', auth.requireAuth, async (req, res) => {
   try {
     const { dir, filename, dataBase64 } = req.body || {};
     if (target.type === 'remote') {
-      const data = await agentHub.callRpc(
-        target.id,
+      const data = await callTargetRpc(
+        target,
         'upload_file',
         { targetDir: dir || target.agent.defaultCwd || '', filename, dataBase64, isChatAttachment: false },
         30000
@@ -1511,8 +1535,8 @@ app.post('/api/system/file-upload-chunk', auth.requireAuth, async (req, res) => 
   try {
     const { uploadId, dir, filename, chunkIndex, totalChunks, dataBase64, isChatAttachment } = req.body || {};
     if (target.type === 'remote') {
-      const data = await agentHub.callRpc(
-        target.id,
+      const data = await callTargetRpc(
+        target,
         'upload_file_chunk',
         {
           uploadId,
@@ -1554,7 +1578,7 @@ app.get('/api/system/file-download', auth.requireAuth, async (req, res) => {
         const chunkLen = 1024 * 1024;
         let headersSent = false;
         while (true) {
-          const part = await agentHub.callRpc(target.id, 'read_file_chunk', { path: filePath, offset, length: chunkLen }, 30000);
+          const part = await callTargetRpc(target, 'read_file_chunk', { path: filePath, offset, length: chunkLen }, 30000);
           const buf = Buffer.from(String(part.dataBase64 || ''), 'base64');
           if (!headersSent) {
             headersSent = true;
@@ -1571,7 +1595,7 @@ app.get('/api/system/file-download', auth.requireAuth, async (req, res) => {
         if (!String(chunkErr.message || '').includes('Unsupported RPC method')) {
           throw chunkErr;
         }
-        const data = await agentHub.callRpc(target.id, 'download_file', { path: filePath }, 30000);
+        const data = await callTargetRpc(target, 'download_file', { path: filePath }, 30000);
         const buf = Buffer.from(String(data.dataBase64 || ''), 'base64');
         res.setHeader('Content-Type', 'application/octet-stream');
         res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(data.filename || 'file')}"`);
@@ -1605,6 +1629,9 @@ app.get('/api/system/file-download', auth.requireAuth, async (req, res) => {
 app.get('/api/system/folder-zip', auth.requireAuth, async (req, res) => {
   const target = resolveTargetAgent(req, res);
   if (!target) return;
+  if (target.type === 'remote' && target.agent?.agentType === 'extended') {
+    return res.status(403).json({ error: 'Tính năng nén ZIP không được phép trên Extended Agent.' });
+  }
   const dirPath = String(req.query.path || '');
   try {
     if (target.type === 'remote') {
@@ -1976,7 +2003,7 @@ app.post('/api/system/file-mkdir', auth.requireAuth, async (req, res) => {
   try {
     const { dir, name } = req.body || {};
     if (target.type === 'remote') {
-      const data = await agentHub.callRpc(target.id, 'mkdir_path', { dir, name }, 15000);
+      const data = await callTargetRpc(target, 'mkdir_path', { dir, name }, 15000);
       return res.status(201).json(data);
     }
     res.status(201).json(systemService.createDirectory(dir || config.defaultCwd, name));
@@ -1991,7 +2018,7 @@ app.post('/api/system/file-create', auth.requireAuth, async (req, res) => {
   try {
     const { dir, name, content } = req.body || {};
     if (target.type === 'remote') {
-      const data = await agentHub.callRpc(target.id, 'create_file', { dir, name, content: content || '' }, 15000);
+      const data = await callTargetRpc(target, 'create_file', { dir, name, content: content || '' }, 15000);
       return res.status(201).json(data);
     }
     res.status(201).json(systemService.createNewFile(dir || config.defaultCwd, name, content || ''));
@@ -2006,7 +2033,7 @@ app.post('/api/system/file-rename', auth.requireAuth, async (req, res) => {
   try {
     const { oldPath, newPath } = req.body || {};
     if (target.type === 'remote') {
-      const data = await agentHub.callRpc(target.id, 'rename_path', { oldPath, newPath }, 15000);
+      const data = await callTargetRpc(target, 'rename_path', { oldPath, newPath }, 15000);
       return res.json(data);
     }
     res.json(systemService.renamePath(oldPath, newPath));
@@ -2021,7 +2048,7 @@ app.post('/api/system/file-delete', auth.requireAuth, async (req, res) => {
   try {
     const { path: targetPath } = req.body || {};
     if (target.type === 'remote') {
-      const data = await agentHub.callRpc(target.id, 'delete_path', { path: targetPath }, 15000);
+      const data = await callTargetRpc(target, 'delete_path', { path: targetPath }, 15000);
       return res.json(data);
     }
     res.json(systemService.deletePath(targetPath));
@@ -2037,7 +2064,7 @@ app.get('/api/system/file-search', auth.requireAuth, async (req, res) => {
     const dir = String(req.query.dir || '');
     const q = String(req.query.q || '');
     if (target.type === 'remote') {
-      const data = await agentHub.callRpc(target.id, 'search_files', { dir, q }, 25000);
+      const data = await callTargetRpc(target, 'search_files', { dir, q }, 25000);
       return res.json(data);
     }
     res.json(systemService.searchFiles(dir || config.defaultCwd, q));
