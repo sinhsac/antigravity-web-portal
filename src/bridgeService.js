@@ -14,11 +14,25 @@ const activeContextByPrimary = new Map();
 function setActiveExtendedContext(primaryAgentId, ctx) {
   const pid = String(primaryAgentId || '').trim();
   if (!pid) return;
-  if (!ctx || !ctx.extendedAgentId) {
+  if (!ctx) {
+    activeContextByPrimary.delete(pid);
+    return;
+  }
+  if (ctx.disabled) {
+    activeContextByPrimary.set(pid, {
+      disabled: true,
+      extendedAgentId: '',
+      extendedCwd: '',
+      updatedAt: Date.now(),
+    });
+    return;
+  }
+  if (!ctx.extendedAgentId) {
     activeContextByPrimary.delete(pid);
     return;
   }
   activeContextByPrimary.set(pid, {
+    disabled: false,
     extendedAgentId: String(ctx.extendedAgentId).trim(),
     extendedCwd: String(ctx.extendedCwd || '').trim(),
     updatedAt: Date.now(),

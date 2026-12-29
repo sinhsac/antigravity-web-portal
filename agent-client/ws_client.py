@@ -262,8 +262,13 @@ class AgentWebSocketClient:
                     continue
                 if msg.get("type") == "rpc_req":
                     asyncio.create_task(self._dispatch_rpc(ws, msg))
+                elif msg.get("type") == "mcp_sync":
+                    self.runtime.set_extended_mcp_enabled(bool(msg.get("enabled")))
                 elif msg.get("type") == "auth_error":
-                    self.events.log("error", "auth_error", msg.get("error") or "Key revoked")
+                    err_txt = msg.get("error") or "Key revoked"
+                    self.events.log("error", "auth_error", err_txt)
+                    if "thu hồi" in err_txt.lower() or "revoked" in err_txt.lower():
+                        self.runtime.remove_extended_mcp()
                     break
         finally:
             hb_task.cancel()

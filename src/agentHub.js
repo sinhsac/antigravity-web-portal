@@ -22,6 +22,30 @@ const recentRemoteRuns = new Map();
 const remotePtySessions = new Map();
 // Run completion hooks (for Prompt Queue & Scheduled Cron)
 const runFinishedHooks = new Set();
+// Extended Agent connect/disconnect hooks (for dynamic MCP enable/disable)
+const extendedBindingHooks = new Set();
+
+function onExtendedBindingChanged(fn) {
+  extendedBindingHooks.add(fn);
+}
+
+function notifyExtendedBindingChange(parentAgentId, enabled) {
+  const pid = String(parentAgentId || '').trim();
+  if (!pid) return;
+  for (const fn of extendedBindingHooks) {
+    try {
+      fn({ parentAgentId: pid, enabled: Boolean(enabled) });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function sendControlMessage(agentId, msg) {
+  const agent = connectedAgents.get(agentId);
+  if (!agent) return false;
+  return safeSend(agent.ws, msg);
+}
 // Rolling server-side event log for remote agents
 const eventLogs = [];
 
@@ -925,6 +949,21 @@ function attachWebSocketServer(httpServer) {
           activeRunSeqs,
         });
 
+        // Dynamic MCP lifecycle sync:
+        // - If Extended Agent B connected -> enable MCP on its bound Primary Agent A
+        // - If Primary Agent A connected -> push current MCP enabled/disabled state based on whether an Extended Agent B is online for it
+        if (authedAgent.agentType === 'extended' && authedAgent.parentAgentId) {
+          notifyExtendedBindingChange(authedAgent.parentAgentId, true);
+        } else if (authedAgent.agentType !== 'extended') {
+          const boundExt = findExtendedAgentForMcp({
+            parentAgentId: authedAgent.agentId,
+            ownerUserId: authedAgent.ownerUserId,
+            ownerUsername: authedAgent.ownerUsername,
+            allowAdminLocal: false,
+          });
+          notifyExtendedBindingChange(authedAgent.agentId, Boolean(boundExt));
+        }
+
         recordEvent({
           level: 'info',
           agentId,
@@ -947,6 +986,18 @@ function attachWebSocketServer(httpServer) {
       const isCurrentSocket = connectedAgents.get(authedAgent.agentId)?.ws === ws;
       if (isCurrentSocket) {
         connectedAgents.delete(authedAgent.agentId);
+        // If this was an Extended Agent B, check if its Primary Agent A still has any online Extended Agent B
+        if (authedAgent.agentType === 'extended' && authedAgent.parentAgentId) {
+          const stillHasExt = findExtendedAgentForMcp({
+            parentAgentId: authedAgent.parentAgentId,
+            ownerUserId: authedAgent.ownerUserId,
+            ownerUsername: authedAgent.ownerUsername,
+            allowAdminLocal: authedAgent.parentAgentId === 'local' && authedAgent.ownerRole === 'admin',
+          });
+          if (!stillHasExt) {
+            notifyExtendedBindingChange(authedAgent.parentAgentId, false);
+          }
+        }
       }
 
       // Reject in-flight synchronous RPCs on this dropped socket
@@ -1134,6 +1185,8 @@ module.exports = {
   listActiveRemoteRuns,
   disconnectAgentsByKeyId,
   onRemoteRunFinished,
+  onExtendedBindingChanged,
+  sendControlMessage,
   openRemotePtySession,
   writeRemotePty,
   resizeRemotePty,

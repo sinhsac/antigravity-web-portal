@@ -96,6 +96,9 @@ function authenticateMcpRequest(req) {
 
 function resolveExtendedTarget(authCtx) {
   const override = bridgeService.getActiveExtendedContext(authCtx.parentAgentId);
+  if (override && override.disabled) {
+    return null;
+  }
   if (override && override.extendedAgentId) {
     const ag = agentHub.getConnectedAgentById(override.extendedAgentId);
     if (ag) {
@@ -513,11 +516,13 @@ async function handleJsonRpcMessage(authCtx, msg) {
     return { jsonrpc: '2.0', id, result: {} };
   }
   if (method === 'tools/list') {
+    // Dynamically expose tools ONLY while an Extended Agent B is online & active for this Agent A
+    const target = resolveExtendedTarget(authCtx);
     return {
       jsonrpc: '2.0',
       id,
       result: {
-        tools: TOOL_DEFINITIONS,
+        tools: target ? TOOL_DEFINITIONS : [],
       },
     };
   }
@@ -540,31 +545,88 @@ async function handleJsonRpcMessage(authCtx, msg) {
   };
 }
 
-function ensureLocalAgyMcpRegistered() {
-  const secret = getOrCreateLocalMcpSecret();
-  const mcpUrl = `http://${config.host}:${config.port}/api/mcp/extended`;
+const DISABLE_DEBOUNCE_MS = 15000;
+const pendingDisableTimers = new Map();
+let localMcpAdded = false;
+let lastLocalMcpEnabled = null;
+
+function runAgyMcpCmd(args, label) {
   try {
-    execFile(
-      config.agyBin,
-      ['mcp', 'add', '--type', 'http', '--header', `X-Local-Mcp-Token: ${secret}`, 'myai-extended', mcpUrl],
-      { timeout: 15000 },
-      (err, _stdout, stderr) => {
-        if (err) {
-          console.warn('[myai] Auto-register local MCP warning:', stderr?.trim() || err.message);
-        } else {
-          console.log(`[myai] Registered local AGY MCP server "myai-extended" -> ${mcpUrl}`);
-        }
+    execFile(config.agyBin, ['mcp', ...args], { timeout: 15000 }, (err, _stdout, stderr) => {
+      if (err) {
+        console.warn(`[myai] agy mcp ${label} warning:`, stderr?.trim() || err.message);
+      } else {
+        console.log(`[myai] agy mcp ${label} OK`);
       }
-    );
+    });
   } catch (err) {
-    console.warn('[myai] Auto-register local MCP error:', err.message);
+    console.warn(`[myai] agy mcp ${label} error:`, err.message);
   }
 }
 
+function applyLocalAgyMcpState(enabled) {
+  const secret = getOrCreateLocalMcpSecret();
+  const mcpUrl = `http://${config.host}:${config.port}/api/mcp/extended`;
+  const want = Boolean(enabled);
+  if (localMcpAdded && lastLocalMcpEnabled === want) return;
+  lastLocalMcpEnabled = want;
+
+  if (!localMcpAdded) {
+    localMcpAdded = true;
+    try {
+      execFile(
+        config.agyBin,
+        ['mcp', 'add', '--type', 'http', '--header', `X-Local-Mcp-Token: ${secret}`, 'myai-extended', mcpUrl],
+        { timeout: 15000 },
+        () => {
+          runAgyMcpCmd([want ? 'enable' : 'disable', 'myai-extended'], want ? 'enable' : 'disable');
+        }
+      );
+    } catch {
+      // ignore
+    }
+    return;
+  }
+
+  runAgyMcpCmd([want ? 'enable' : 'disable', 'myai-extended'], want ? 'enable' : 'disable');
+}
+
+function syncMcpForParentAgent(parentAgentId, enabled, { immediate = false } = {}) {
+  const pid = String(parentAgentId || '').trim();
+  if (!pid) return;
+
+  const existingTimer = pendingDisableTimers.get(pid);
+  if (existingTimer) {
+    clearTimeout(existingTimer);
+    pendingDisableTimers.delete(pid);
+  }
+
+  const applyNow = (flag) => {
+    if (pid === 'local') {
+      applyLocalAgyMcpState(flag);
+    } else {
+      agentHub.sendControlMessage(pid, { type: 'mcp_sync', enabled: Boolean(flag) });
+    }
+  };
+
+  if (enabled || immediate) {
+    applyNow(enabled);
+    return;
+  }
+
+  // Wait 15s before disabling so brief Wi-Fi/4G blips on Android don't churn agy mcp_config.json
+  const timer = setTimeout(() => {
+    pendingDisableTimers.delete(pid);
+    applyNow(false);
+  }, DISABLE_DEBOUNCE_MS);
+  timer.unref?.();
+  pendingDisableTimers.set(pid, timer);
+}
+
 function attachMcpRoutes(app) {
-  // Ensure local secret exists & register Streamable HTTP MCP in local `agy`
+  // Ensure local secret exists; start disabled until an Extended Agent connects (avoids stale tools when offline)
   getOrCreateLocalMcpSecret();
-  ensureLocalAgyMcpRegistered();
+  applyLocalAgyMcpState(false);
 
   app.post('/api/mcp/extended', async (req, res) => {
     const authCtx = authenticateMcpRequest(req);
@@ -609,6 +671,7 @@ function attachMcpRoutes(app) {
 
 module.exports = {
   getOrCreateLocalMcpSecret,
+  syncMcpForParentAgent,
   attachMcpRoutes,
   TOOL_DEFINITIONS,
 };

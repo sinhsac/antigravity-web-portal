@@ -1158,6 +1158,7 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
       extendedAgentId: extAgent.agentId,
       extendedCwd: cleanExtCwd,
     });
+    mcpExtendedServer.syncMcpForParentAgent(target.id, true, { immediate: true });
     bridge = bridgeService.createBridgeSession({
       user: req.user,
       primaryAgentId: target.id,
@@ -1167,7 +1168,8 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
     });
     effectivePrompt = `${effectivePrompt}\n${bridge.promptContext}`;
   } else {
-    bridgeService.setActiveExtendedContext(target.id, null);
+    bridgeService.setActiveExtendedContext(target.id, disableExtended ? { disabled: true } : null);
+    mcpExtendedServer.syncMcpForParentAgent(target.id, false, { immediate: Boolean(disableExtended) });
   }
 
   if (target.type === 'remote') {
@@ -2331,6 +2333,9 @@ function setupBackendAutoReload() {
 // Create HTTP server, attach WebSocket Agent Hub at /agent/ws & start Queue/Cron Engine
 const server = http.createServer(app);
 agentHub.attachWebSocketServer(server);
+agentHub.onExtendedBindingChanged(({ parentAgentId, enabled }) => {
+  mcpExtendedServer.syncMcpForParentAgent(parentAgentId, enabled);
+});
 agyService.onLocalRunFinished(({ runId }) => bridgeService.revokeBridgeByRunId(runId));
 agentHub.onRemoteRunFinished(({ runId }) => bridgeService.revokeBridgeByRunId(runId));
 queueAndCron.initQueueAndCronEngine();

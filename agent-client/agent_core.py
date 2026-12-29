@@ -352,8 +352,8 @@ class AgentRuntime:
         self._models_cache = {"data": None, "expires": 0.0}
         self.sync_extended_mcp_registration()
 
-    def sync_extended_mcp_registration(self) -> None:
-        """Auto-register the Streamable HTTP MCP server (`myai-extended`) inside local `agy` CLI."""
+    def sync_extended_mcp_registration(self, enabled: Optional[bool] = None) -> None:
+        """Auto-register the Streamable HTTP MCP server (`myai-extended`) inside local `agy` CLI (disabled until an Extended Agent connects)."""
         key = str(self.config.get("agent_key") or "").strip()
         if not key:
             return
@@ -365,41 +365,79 @@ class AgentRuntime:
             return
         mcp_url = f"{portal}/api/mcp/extended"
         sig = f"{mcp_url}|{key}"
-        if sig == self._last_mcp_sig:
-            return
-        self._last_mcp_sig = sig
+        need_add = sig != self._last_mcp_sig
+        if need_add:
+            self._last_mcp_sig = sig
 
         def _register() -> None:
             try:
                 agy_bin = self.config.get("agy_bin") or detect_agy_bin()
-                cmd = [
-                    agy_bin,
-                    "mcp",
-                    "add",
-                    "--type",
-                    "http",
-                    "--header",
-                    f"X-Agent-Key: {key}",
-                    "myai-extended",
-                    mcp_url,
-                ]
-                proc = subprocess.run(
-                    cmd,
+                if need_add:
+                    cmd = [
+                        agy_bin,
+                        "mcp",
+                        "add",
+                        "--type",
+                        "http",
+                        "--header",
+                        f"X-Agent-Key: {key}",
+                        "myai-extended",
+                        mcp_url,
+                    ]
+                    proc = subprocess.run(
+                        cmd,
+                        env=self._agy_env(),
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                        **subprocess_hidden_kwargs(),
+                    )
+                    if proc.returncode != 0:
+                        err = (proc.stderr or proc.stdout or "").strip()[:180]
+                        self.events.log("warn", "mcp_sync", f"Không thể tự gắn MCP vào agy: {err}")
+                        return
+                target_state = False if enabled is None else bool(enabled)
+                sub = "enable" if target_state else "disable"
+                subprocess.run(
+                    [agy_bin, "mcp", sub, "myai-extended"],
                     env=self._agy_env(),
                     capture_output=True,
                     text=True,
                     timeout=15,
                     **subprocess_hidden_kwargs(),
                 )
-                if proc.returncode == 0:
-                    self.events.log("info", "mcp_sync", f"Đã tự động gắn MCP myai-extended ({mcp_url}) vào agy")
-                else:
-                    err = (proc.stderr or proc.stdout or "").strip()[:180]
-                    self.events.log("warn", "mcp_sync", f"Không thể tự gắn MCP vào agy: {err}")
+                self.events.log(
+                    "info",
+                    "mcp_sync",
+                    f"MCP myai-extended đã {'BẬT (Extended Agent B online)' if target_state else 'TẮT (không có Extended Agent B)'}",
+                )
             except Exception as e:
                 self.events.log("warn", "mcp_sync", f"Bỏ qua đồng bộ MCP: {e}")
 
         threading.Thread(target=_register, daemon=True).start()
+
+    def set_extended_mcp_enabled(self, enabled: bool) -> None:
+        self.sync_extended_mcp_registration(enabled=bool(enabled))
+
+    def remove_extended_mcp(self) -> None:
+        """Remove `myai-extended` MCP from local `agy` (e.g. when Agent Key is revoked)."""
+        self._last_mcp_sig = ""
+
+        def _remove() -> None:
+            try:
+                agy_bin = self.config.get("agy_bin") or detect_agy_bin()
+                subprocess.run(
+                    [agy_bin, "mcp", "remove", "myai-extended"],
+                    env=self._agy_env(),
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    **subprocess_hidden_kwargs(),
+                )
+            except Exception:
+                pass
+
+        threading.Thread(target=_remove, daemon=True).start()
 
     def _agy_env(self) -> Dict[str, str]:
         env = dict(os.environ)
