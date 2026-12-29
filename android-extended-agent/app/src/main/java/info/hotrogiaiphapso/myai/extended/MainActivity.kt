@@ -501,8 +501,17 @@ class MainActivity : AppCompatActivity() {
             val u = etBrowserUrl.text.toString().trim()
             if (u.startsWith("http://") || u.startsWith("https://")) webView?.loadUrl(u)
         }
+        val btnOpenChrome = makeBtn("Chrome", primary = false) {
+            val u = etBrowserUrl.text.toString().trim().ifBlank { webView?.url ?: "https://myai.hotrogiaiphapso.info" }
+            try {
+                BrowserTool(this, FileWorkspaceTools(this), http).openInChromeExternal(u)
+            } catch (t: Throwable) {
+                Toast.makeText(this, "Không mở được Chrome: ${t.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
         urlBar.addView(etBrowserUrl)
-        urlBar.addView(btnGoUrl)
+        urlBar.addView(btnGoUrl, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
+        urlBar.addView(btnOpenChrome)
         tabBrowserCol.addView(urlBar)
 
         try {
@@ -513,6 +522,7 @@ class MainActivity : AppCompatActivity() {
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
                         if (!url.isNullOrBlank()) etBrowserUrl.setText(url)
+                        BrowserTool.notifyPageFinished()
                     }
                 }
                 loadUrl("https://myai.hotrogiaiphapso.info")
@@ -527,17 +537,48 @@ class MainActivity : AppCompatActivity() {
             })
         }
 
-        // ---------- TAB 3: LIVE EVENT LOGS ----------
+        // ---------- TAB 3: SHELL CONSOLE & LIVE EVENT LOGS ----------
         val tabLogsCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
+        val shellRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        val etShellCmd = makeInput("$ Gõ lệnh shell trong Workspace (VD: ls -la, pwd, uname -a)").apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+        }
+        val btnRunShell = makeBtn(">_ Chạy", primary = true) {
+            val cmd = etShellCmd.text.toString().trim()
+            if (cmd.isEmpty()) return@makeBtn
+            etShellCmd.setText("")
+            io.execute {
+                try {
+                    val res = FileWorkspaceTools(this).execShell(JSONObject().put("command", cmd))
+                    val out = listOf(res.optString("stdout").trim(), res.optString("stderr").trim())
+                        .filter { it.isNotEmpty() }
+                        .joinToString("\n")
+                        .ifEmpty { "(không có output)" }
+                    AgentEventLog.log("info", "shell", "$ $cmd [exit ${res.optInt("exitCode")}]\n${out.take(1500)}")
+                } catch (t: Throwable) {
+                    AgentEventLog.log("error", "shell", "$ $cmd -> Lỗi: ${t.message}")
+                }
+            }
+        }
+        shellRow.addView(etShellCmd)
+        shellRow.addView(btnRunShell)
+        tabLogsCol.addView(shellRow)
+
         val logTop = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        logTop.addView(makeTitle("📋 Nhật ký hoạt động").apply {
+        logTop.addView(makeTitle("📋 Shell & Nhật ký hoạt động").apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         logTop.addView(makeBtn("🗑 Xóa", primary = false) { AgentEventLog.clearLogs() })
@@ -570,7 +611,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(cSurface)
             setPadding(dp(6), dp(6), dp(6), dp(8))
         }
-        val tabDefs = listOf("🏠\nTrang chủ", "⚙\nCấu hình", "🌐\nBrowser", "📋\nLogs")
+        val tabDefs = listOf("🏠\nTrang chủ", "⚙\nCấu hình", "🌐\nBrowser", "💻\nShell/Logs")
         tabDefs.forEachIndexed { index, label ->
             val btn = TextView(this).apply {
                 text = label

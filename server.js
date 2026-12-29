@@ -134,7 +134,7 @@ async function callTargetRpc(target, method, rawParams = {}, timeoutMs = 30000) 
 // Public Health & Auth Proxy (hotrogiaiphapso.info JWT API)
 // ============================================================
 
-const PORTAL_VERSION = '1.5.1';
+const PORTAL_VERSION = '1.6.0';
 
 app.get('/api/health', (_req, res) => {
   res.json({
@@ -357,7 +357,7 @@ app.post('/api/extended/rpc', auth.requireAuth, async (req, res) => {
     return res.status(400).json({ error: `Method "${method}" không được phép trên Extended Agent.` });
   }
   try {
-    const timeoutMs = method.startsWith('camera_') || method.startsWith('browser_') || method === 'exec_shell' ? 65000 : 30000;
+    const timeoutMs = method === 'exec_shell' ? 130000 : (method.startsWith('camera_') || method.startsWith('browser_') ? 65000 : 30000);
     const data = await callTargetRpc(target, method, params, timeoutMs);
     agentHub.recordEvent({
       level: 'info',
@@ -430,7 +430,7 @@ app.post('/api/bridge/extended/rpc', requireBridgeAuth, async (req, res) => {
 
   try {
     const safeParams = workspaceJail.sanitizeExtendedRpcParams(jailRoot, method, params);
-    const timeoutMs = method.startsWith('camera_') || method.startsWith('browser_') || method === 'exec_shell' ? 70000 : 35000;
+    const timeoutMs = method === 'exec_shell' ? 130000 : (method.startsWith('camera_') || method.startsWith('browser_') ? 70000 : 35000);
     const rawData = await agentHub.callRpc(sess.extendedAgentId, method, safeParams, timeoutMs);
     const data = workspaceJail.clampExtendedResponse(jailRoot, method, rawData);
     agentHub.recordEvent({
@@ -1457,9 +1457,15 @@ app.post('/api/system/exec', auth.requireAuth, async (req, res) => {
   const target = resolveTargetAgent(req, res);
   if (!target) return;
   try {
-    const { command, cwd } = req.body || {};
+    const { command, cwd, stdin, timeoutSec, shell, env } = req.body || {};
     if (target.type === 'remote') {
-      const result = await callTargetRpc(target, 'exec_shell', { command, cwd }, 70000);
+      const execParams = { command, cwd };
+      if (typeof stdin === 'string') execParams.stdin = stdin;
+      if (timeoutSec !== undefined) execParams.timeoutSec = Number(timeoutSec);
+      if (shell) execParams.shell = String(shell);
+      if (env && typeof env === 'object') execParams.env = env;
+      const rpcTimeout = Math.min(135000, Math.max(70000, (Number(timeoutSec || 45) + 15) * 1000));
+      const result = await callTargetRpc(target, 'exec_shell', execParams, rpcTimeout);
       agentHub.recordEvent({
         level: 'info',
         agentId: target.id,

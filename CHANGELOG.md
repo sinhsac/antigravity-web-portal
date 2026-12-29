@@ -2,6 +2,23 @@
 
 Mọi thay đổi quan trọng của **Antigravity Web Portal & MyAI PC Agent** đều được ghi nhận tại đây và tự động đính kèm vào phần mô tả của **GitHub Releases**.
 
+## [v1.6.0] - 2026-12-29
+
+### 📸 Nâng cấp Camera theo đúng phần cứng thiết bị (`extended_camera_capture`)
+- **`action="list"` trả đầy đủ năng lực phần cứng:** Liệt kê toàn bộ độ phân giải JPEG máy hỗ trợ (`supportedSizes`, Megapixels, `maxResolution`, hỗ trợ đèn Flash) và tự tính 4 preset `low` / `medium` / `high` / `max` khớp cảm biến thực tế.
+- **Tùy chỉnh chất lượng khi chụp:** Hỗ trợ `quality` (`low` / `medium` / `high` / `max` hoặc độ phân giải chính xác như `"1920x1080"`, `"4032x3024"`), `width`/`height`, `jpegQuality` (`10..100`), `cameraId` và `flash` (`off` / `auto` / `on`).
+- **Tự tối ưu ảnh preview cho MCP:** Luôn lưu ảnh gốc độ phân giải đầy đủ vào Workspace (`.myai-captures/`), đồng thời tự tạo ảnh preview nhẹ (`<= 1280px`) nếu file gốc > 1.8MB để AGY nhìn thấy ảnh ngay qua MCP mà không nghẽn đường truyền.
+
+### 🌐 Nâng cấp Trình duyệt Android & Chrome (`extended_browser`)
+- **Phát hiện & mở trực tiếp bằng Google Chrome:** Thêm `<queries>` cho Android 11+ (`com.android.chrome`, Samsung Internet, Firefox, Edge, Brave), thêm `action="list_browsers"` và `engine="chrome"` để mở URL trực tiếp trong app **Google Chrome** trên điện thoại (kèm nút **Chrome** trong tab Browser).
+- **Tự động hóa trình duyệt Chromium WebView đầy đủ (chạy được cả ở nền):** Thêm tự động tạo offscreen Chromium WebView khi app đang chạy nền, bổ sung các action `navigate` (chờ JS render xong và trích text/links/inputs), `get_content`, `click`, `type`, `scroll`, `back`, `forward`, `reload`, `eval`, `screenshot` và `fetch`.
+
+### 💻 Nâng cấp Shell trên Extended Agent (`extended_shell` & Tab Shell/Logs)
+- **Mở rộng `extended_shell`:** Hỗ trợ truyền `stdin`, tùy chỉnh `timeoutSec` (`5..120s`), chọn `shell` (`sh`, `bash`, `powershell`, `cmd`), truyền biến môi trường `env` (tự gắn `$WORKSPACE`), và đọc đồng thời `stdout`/`stderr` trên 2 luồng tránh treo buffer trên Android.
+- **Tích hợp thanh gõ lệnh Shell trực tiếp trên Android App:** Gõ & chạy lệnh shell ngay tại tab **💻 Shell/Logs** trên điện thoại.
+
+---
+
 ## [v1.5.1] - 2026-12-29
 
 ### 🔒 Vá lỗi bảo mật Workspace Jail (Phòng thủ đa lớp: Server + MCP + `/files` + Android + Desktop B)

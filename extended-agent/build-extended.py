@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-VERSION = os.environ.get("BUILD_VERSION", "1.5.1").lstrip("v")
+VERSION = os.environ.get("BUILD_VERSION", "1.6.0").lstrip("v")
 
 
 def resolve_commit() -> str:

@@ -55,10 +55,10 @@ except Exception:
 
 try:
     import build_info  # type: ignore
-    EXTENDED_VERSION = getattr(build_info, "BUILD_VERSION", "1.5.1")
+    EXTENDED_VERSION = getattr(build_info, "BUILD_VERSION", "1.6.0")
     BUILD_COMMIT = getattr(build_info, "BUILD_COMMIT", "dev")
 except Exception:
-    EXTENDED_VERSION = "1.5.1"
+    EXTENDED_VERSION = "1.6.0"
     BUILD_COMMIT = "dev"
 
 IS_WINDOWS = sys.platform.startswith("win")
@@ -205,6 +205,7 @@ class ExtendedRuntime:
         self.config = cfg
         self.events = events
         self._upload_lock = threading.Lock()
+        self._last_browser_page: Dict[str, Any] = {}
 
     def workspace_root(self) -> Path:
         raw = self.config.get("workspace_dir") or str(Path.home())
@@ -443,14 +444,122 @@ class ExtendedRuntime:
             "dataBase64": base64.b64encode(chunk).decode("ascii"),
         }
 
-    # --- Browser Tool ---
-    def browser_open(self, url: str) -> Dict[str, Any]:
-        clean = str(url or "").strip()
-        if not clean.startswith(("http://", "https://")):
+    # --- Browser Tool (Chrome / Edge + Headless Chromium + HTTP Fetch) ---
+    def _find_chrome_candidates(self) -> List[Dict[str, str]]:
+        candidates = (
+            [
+                ("Google Chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+                ("Google Chrome (x86)", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+                ("Google Chrome", "chrome"),
+                ("Microsoft Edge", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+                ("Microsoft Edge", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+                ("Microsoft Edge", "msedge"),
+            ]
+            if IS_WINDOWS
+            else [
+                ("Google Chrome", "google-chrome"),
+                ("Google Chrome", "google-chrome-stable"),
+                ("Chromium", "chromium"),
+                ("Chromium", "chromium-browser"),
+                ("Microsoft Edge", "microsoft-edge"),
+                ("Brave", "brave-browser"),
+            ]
+        )
+        found: List[Dict[str, str]] = []
+        seen_paths = set()
+        for name, c in candidates:
+            resolved = shutil.which(c) or (c if Path(c).exists() else None)
+            if resolved and resolved not in seen_paths:
+                seen_paths.add(resolved)
+                found.append({"name": name, "path": resolved})
+        return found
+
+    def browser_list(self) -> Dict[str, Any]:
+        found = self._find_chrome_candidates()
+        return {
+            "browsers": found,
+            "chromeInstalled": len(found) > 0,
+            "chromePath": found[0]["path"] if found else "",
+            "note": "Hỗ trợ mở bằng Chrome/Edge (engine='chrome'), duyệt & render DOM headless (--dump-dom) và chụp ảnh màn hình.",
+        }
+
+    def browser_open(self, params: Any) -> Dict[str, Any]:
+        if isinstance(params, str):
+            url = params.strip()
+            engine = "auto"
+        else:
+            url = str(params.get("url") or "").strip()
+            engine = str(params.get("engine") or "auto").lower()
+        if not url.startswith(("http://", "https://")):
             raise ValueError("URL phải bắt đầu bằng http:// hoặc https://")
-        opened = webbrowser.open(clean)
-        self.events.log("info", "browser_open", f"Mở trình duyệt: {clean}")
-        return {"opened": bool(opened), "url": clean}
+        if engine == "chrome":
+            found = self._find_chrome_candidates()
+            if found:
+                subprocess.Popen([found[0]["path"], url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.events.log("info", "browser_open", f"Mở bằng {found[0]['name']}: {url}")
+                return {"opened": True, "mode": "chrome", "browser": found[0]["name"], "url": url}
+        opened = webbrowser.open(url)
+        self.events.log("info", "browser_open", f"Mở trình duyệt: {url}")
+        return {"opened": bool(opened), "mode": "system_browser", "url": url}
+
+    def browser_navigate(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        url = str(params.get("url") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            raise ValueError("URL phải bắt đầu bằng http:// hoặc https://")
+        engine = str(params.get("engine") or "auto").lower()
+        if engine == "chrome":
+            return self.browser_open({"url": url, "engine": "chrome"})
+        max_chars = max(1000, min(60000, int(params.get("maxChars") or 20000)))
+        found = self._find_chrome_candidates()
+        if found:
+            try:
+                proc = subprocess.run(
+                    [found[0]["path"], "--headless=new", "--disable-gpu", "--dump-dom", url],
+                    capture_output=True,
+                    text=True,
+                    timeout=25,
+                )
+                if proc.returncode == 0 and proc.stdout:
+                    html = proc.stdout
+                    title_m = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
+                    title = re.sub(r"\s+", " ", title_m.group(1)).strip() if title_m else ""
+                    parser = _TextExtractor()
+                    parser.feed(html)
+                    text = "\n".join(parser.parts)[:max_chars]
+                    page = {
+                        "navigated": True,
+                        "engine": f"headless:{found[0]['name']}",
+                        "url": url,
+                        "title": title,
+                        "text": text,
+                        "textLength": len(text),
+                    }
+                    self._last_browser_page = page
+                    return page
+            except Exception:
+                pass
+        fetched = self.browser_fetch({"url": url, "method": "GET"})
+        page = {
+            "navigated": True,
+            "engine": "http_fetch",
+            "url": fetched.get("url", url),
+            "title": "",
+            "text": str(fetched.get("text") or "")[:max_chars],
+            "status": fetched.get("status", 200),
+        }
+        self._last_browser_page = page
+        return page
+
+    def browser_get_content(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        if params.get("url"):
+            return self.browser_navigate(params)
+        if self._last_browser_page:
+            return self._last_browser_page
+        return {"url": "", "title": "", "text": "", "note": "Chưa mở trang nào. Hãy gọi action='navigate' kèm url trước."}
+
+    def browser_action(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        op = str(params.get("op") or params.get("action") or "").lower()
+        raise RuntimeError(f"Thao tác DOM tương tác '{op}' hiện hỗ trợ đầy đủ trên Android Extended Agent (Chromium WebView). Trên Desktop hãy dùng navigate, fetch, open hoặc screenshot.")
 
     def browser_fetch(self, params: Dict[str, Any]) -> Dict[str, Any]:
         url = str(params.get("url") or "").strip()
@@ -491,12 +600,8 @@ class ExtendedRuntime:
         out_dir = self.resolve_safe_path(str(params.get("dir") or ""), allow_root=True) / ".myai-captures"
         out_dir.mkdir(parents=True, exist_ok=True)
         out_file = out_dir / f"browser-{int(time.time() * 1000)}.png"
-        candidates = (
-            ["msedge", "chrome", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Google\Chrome\Application\chrome.exe"]
-            if IS_WINDOWS
-            else ["google-chrome", "chromium", "chromium-browser", "microsoft-edge"]
-        )
-        browser_bin = next((c for c in candidates if shutil.which(c) or Path(c).exists()), None)
+        found = self._find_chrome_candidates()
+        browser_bin = found[0]["path"] if found else None
         if not browser_bin:
             raise RuntimeError("Không tìm thấy Chrome/Edge trên máy B để chụp screenshot headless.")
         subprocess.run(
@@ -513,37 +618,85 @@ class ExtendedRuntime:
             "previewBase64": base64.b64encode(raw).decode("ascii") if len(raw) <= 2 * 1024 * 1024 else "",
         }
 
-    # --- Camera Tool ---
+    # --- Camera Tool (with configurable resolution & JPEG quality) ---
+    def _resolve_camera_target_wh(self, params: Dict[str, Any]) -> tuple[int, int, int, str]:
+        quality = str(params.get("quality") or "medium").strip().lower()
+        req_w = int(params.get("width") or 0)
+        req_h = int(params.get("height") or 0)
+        preset_map = {
+            "low": (640, 480, 75),
+            "medium": (1280, 720, 88),
+            "high": (1920, 1080, 93),
+            "max": (3840, 2160, 98),
+        }
+        if req_w > 0 and req_h > 0:
+            w, h, def_q = req_w, req_h, 90
+            label = f"{req_w}x{req_h}"
+        else:
+            m = re.match(r"^(\d{2,5})\s*[xX*]\s*(\d{2,5})$", quality)
+            if m:
+                w, h, def_q = int(m.group(1)), int(m.group(2)), 90
+                label = f"{w}x{h}"
+            else:
+                w, h, def_q = preset_map.get(quality, preset_map["medium"])
+                label = quality if quality in preset_map else "medium"
+        jpeg_q = int(params.get("jpegQuality") or def_q)
+        jpeg_q = max(10, min(100, jpeg_q))
+        return w, h, jpeg_q, label
+
     def camera_list(self) -> Dict[str, Any]:
         cams = []
         if not IS_WINDOWS and Path("/dev").exists():
             for p in sorted(Path("/dev").glob("video*")):
                 cams.append({"id": str(p), "name": p.name, "facing": "default"})
-        return {"cameras": cams, "note": "Hỗ trợ chụp qua OpenCV (cv2) hoặc ffmpeg trên Desktop."}
+        return {
+            "cameras": cams,
+            "qualityPresets": ["low", "medium", "high", "max"],
+            "presets": {"low": "640x480", "medium": "1280x720", "high": "1920x1080", "max": "sensor max (up to 3840x2160)"},
+            "note": "Hỗ trợ chọn quality = low|medium|high|max hoặc WxH + jpegQuality (10-100) qua OpenCV/ffmpeg.",
+        }
 
     def camera_capture(self, params: Dict[str, Any]) -> Dict[str, Any]:
         out_dir = self.resolve_safe_path(str(params.get("dir") or ""), allow_root=True) / ".myai-captures"
         out_dir.mkdir(parents=True, exist_ok=True)
-        out_file = out_dir / f"cam-{int(time.time() * 1000)}.jpg"
+        req_w, req_h, jpeg_q, q_label = self._resolve_camera_target_wh(params)
+        q_tag = re.sub(r"[^a-zA-Z0-9x]", "", q_label)[:16] or "med"
+        out_file = out_dir / f"cam-{q_tag}-{int(time.time() * 1000)}.jpg"
+        actual_w, actual_h = req_w, req_h
         try:
             import cv2  # type: ignore
-            cap = cv2.VideoCapture(0)
+            cam_idx = int(params.get("cameraId") or 0) if str(params.get("cameraId") or "").isdigit() else 0
+            cap = cv2.VideoCapture(cam_idx)
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, req_w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, req_h)
             ok, frame = cap.read()
             cap.release()
             if not ok or frame is None:
                 raise RuntimeError("Không đọc được khung hình từ webcam.")
-            cv2.imwrite(str(out_file), frame)
+            actual_h, actual_w = frame.shape[:2]
+            cv2.imwrite(str(out_file), frame, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_q])
         except ImportError:
             ff = shutil.which("ffmpeg")
             if not ff:
-                raise RuntimeError("Cần cài OpenCV (cv2) hoặc ffmpeg trên PC B để chụp webcam (trên Android hỗ trợ Camera gốc).")
+                raise RuntimeError("Cần cài OpenCV (cv2) hoặc ffmpeg trên PC B để chụp webcam (trên Android hỗ trợ Camera2 gốc).")
             if IS_WINDOWS:
                 raise RuntimeError("Trên Windows hãy cài opencv-python để chụp webcam, hoặc dùng Android Extended Agent.")
-            subprocess.run([ff, "-y", "-f", "video4linux2", "-i", "/dev/video0", "-frames:v", "1", str(out_file)], timeout=15, check=True, capture_output=True)
+            qv = str(max(2, min(31, round((100 - jpeg_q) * 29 / 90) + 2)))
+            subprocess.run(
+                [ff, "-y", "-f", "video4linux2", "-video_size", f"{req_w}x{req_h}", "-i", "/dev/video0", "-frames:v", "1", "-q:v", qv, str(out_file)],
+                timeout=15,
+                check=True,
+                capture_output=True,
+            )
         raw = out_file.read_bytes()
         return {
             "path": str(out_file),
+            "filename": out_file.name,
             "size": len(raw),
+            "width": actual_w,
+            "height": actual_h,
+            "qualityRequested": q_label,
+            "jpegQuality": jpeg_q,
             "mimeType": "image/jpeg",
             "previewBase64": base64.b64encode(raw).decode("ascii") if len(raw) <= 2 * 1024 * 1024 else "",
         }
@@ -590,22 +743,79 @@ class ExtendedRuntime:
         }
 
     # --- Shell ---
-    def exec_shell(self, command: str, cwd: str = "") -> Dict[str, Any]:
-        cmd = str(command or "").strip()
+    def exec_shell(self, command: Any, cwd: str = "") -> Dict[str, Any]:
+        if isinstance(command, dict):
+            params = command
+            cmd = str(params.get("command") or "").strip()
+            cwd_val = str(params.get("cwd") or "")
+            stdin_val = params.get("stdin") if params.get("stdin") is not None else None
+            timeout_sec = max(5, min(120, int(params.get("timeoutSec") or 45)))
+            shell_pref = str(params.get("shell") or "auto").strip().lower()
+            extra_env = params.get("env") if isinstance(params.get("env"), dict) else {}
+        else:
+            cmd = str(command or "").strip()
+            cwd_val = str(cwd or "")
+            stdin_val = None
+            timeout_sec = 45
+            shell_pref = "auto"
+            extra_env = {}
+
         if not cmd:
             raise ValueError("Lệnh không được để trống.")
-        run_cwd = self.resolve_safe_path(cwd, allow_root=True)
+        root = self.workspace_root()
+        run_cwd = self.resolve_safe_path(cwd_val, allow_root=True)
         if not run_cwd.is_dir():
-            run_cwd = self.workspace_root()
+            run_cwd = root
         t0 = time.time()
-        shell_args = ["powershell", "-NoProfile", "-Command", cmd] if IS_WINDOWS else ["/bin/bash", "-lc", cmd]
-        proc = subprocess.run(shell_args, cwd=str(run_cwd), capture_output=True, text=True, timeout=60)
+        if IS_WINDOWS:
+            if shell_pref == "cmd":
+                shell_args = ["cmd", "/c", cmd]
+                shell_name = "cmd"
+            else:
+                shell_args = ["powershell", "-NoProfile", "-Command", cmd]
+                shell_name = "powershell"
+        else:
+            if shell_pref == "sh":
+                shell_args = ["/bin/sh", "-c", cmd]
+                shell_name = "/bin/sh"
+            else:
+                shell_args = ["/bin/bash", "-lc", cmd]
+                shell_name = "/bin/bash"
+
+        env = os.environ.copy()
+        env["WORKSPACE"] = str(root)
+        for k, v in extra_env.items():
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$", str(k)):
+                env[str(k)] = str(v)
+
+        timed_out = False
+        try:
+            proc = subprocess.run(
+                shell_args,
+                cwd=str(run_cwd),
+                input=str(stdin_val) if stdin_val is not None else None,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+            )
+            exit_code = proc.returncode
+            stdout = proc.stdout[-64000:]
+            stderr = proc.stderr[-32000:]
+        except subprocess.TimeoutExpired as te:
+            timed_out = True
+            exit_code = 124
+            stdout = (te.stdout or "")[-64000:] if isinstance(te.stdout, str) else ""
+            stderr = ((te.stderr or "") if isinstance(te.stderr, str) else "") + f"\n[Timed out after {timeout_sec}s]"
+
         return {
             "command": cmd,
             "cwd": str(run_cwd),
-            "exitCode": proc.returncode,
-            "stdout": proc.stdout[-64000:],
-            "stderr": proc.stderr[-32000:],
+            "shell": shell_name,
+            "exitCode": exit_code,
+            "timedOut": timed_out,
+            "stdout": stdout,
+            "stderr": stderr,
             "durationMs": int((time.time() - t0) * 1000),
         }
 
@@ -634,8 +844,16 @@ class ExtendedRuntime:
             return self.upload_file_chunk(params)
         if method == "read_file_chunk":
             return self.read_file_chunk(str(params.get("path") or ""), int(params.get("offset") or 0), int(params.get("length") or 1048576))
+        if method == "browser_list":
+            return self.browser_list()
         if method == "browser_open":
-            return self.browser_open(str(params.get("url") or ""))
+            return self.browser_open(params)
+        if method == "browser_navigate":
+            return self.browser_navigate(params)
+        if method == "browser_get_content":
+            return self.browser_get_content(params)
+        if method == "browser_action":
+            return self.browser_action(params)
         if method == "browser_fetch":
             return self.browser_fetch(params)
         if method == "browser_screenshot":
@@ -651,7 +869,7 @@ class ExtendedRuntime:
         if method == "usb_otg_send":
             return self.usb_otg_send(params)
         if method == "exec_shell":
-            return self.exec_shell(str(params.get("command") or ""), str(params.get("cwd") or ""))
+            return self.exec_shell(params)
         if method == "get_event_logs":
             return {"events": self.events.recent(int(params.get("limit") or 100))}
         raise ValueError(f"Unsupported Extended RPC method: {method}")

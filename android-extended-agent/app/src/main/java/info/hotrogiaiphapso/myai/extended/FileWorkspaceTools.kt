@@ -355,25 +355,93 @@ class FileWorkspaceTools(private val context: Context) {
     }
 
     fun execShell(command: String, cwd: String?): JSONObject {
-        val cmd = command.trim()
+        val p = JSONObject().put("command", command)
+        if (!cwd.isNullOrBlank()) p.put("cwd", cwd)
+        return execShell(p)
+    }
+
+    fun execShell(params: JSONObject): JSONObject {
+        val cmd = params.optString("command").trim()
         if (cmd.isEmpty()) throw IllegalArgumentException("Lệnh không được để trống.")
-        val runDir = resolveSafePath(cwd, allowRoot = true).let { if (it.isDirectory) it else workspaceRoot() }
+        val cwdParam = params.optString("cwd").ifBlank { null }
+        val stdinText = if (params.has("stdin") && !params.isNull("stdin")) params.optString("stdin") else null
+        val timeoutSec = params.optLong("timeoutSec", 45L).coerceIn(5L, 120L)
+        val shellPref = params.optString("shell", "sh").trim().lowercase(Locale.US)
+        val shellBin = when {
+            shellPref == "bash" && File("/system/bin/bash").exists() -> "/system/bin/bash"
+            File("/system/bin/sh").exists() -> "/system/bin/sh"
+            else -> "sh"
+        }
+
+        val root = workspaceRoot()
+        val runDir = resolveSafePath(cwdParam, allowRoot = true).let { if (it.isDirectory) it else root }
         val start = System.currentTimeMillis()
-        val pb = ProcessBuilder("/system/bin/sh", "-c", cmd)
+        val pb = ProcessBuilder(shellBin, "-c", cmd)
         pb.directory(runDir)
+        val envMap = pb.environment()
+        envMap["WORKSPACE"] = root.canonicalPath
+        envMap["HOME"] = root.canonicalPath
+        envMap["TMPDIR"] = context.cacheDir.absolutePath
+        val extraEnv = params.optJSONObject("env")
+        if (extraEnv != null) {
+            val keys = extraEnv.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (k.matches(Regex("^[A-Za-z_][A-Za-z0-9_]{0,63}$"))) {
+                    envMap[k] = extraEnv.optString(k)
+                }
+            }
+        }
+
         val proc = pb.start()
-        val stdout = proc.inputStream.bufferedReader().readText()
-        val stderr = proc.errorStream.bufferedReader().readText()
-        val finished = proc.waitFor(45, TimeUnit.SECONDS)
+        if (stdinText != null) {
+            try {
+                proc.outputStream.use { os ->
+                    os.write(stdinText.toByteArray(Charsets.UTF_8))
+                    os.flush()
+                }
+            } catch (_: Throwable) {
+            }
+        } else {
+            try { proc.outputStream.close() } catch (_: Throwable) {}
+        }
+
+        // Drain stdout & stderr concurrently to prevent pipe buffer deadlocks
+        val stdoutRef = StringBuilder()
+        val stderrRef = StringBuilder()
+        val tOut = Thread {
+            try {
+                proc.inputStream.bufferedReader().use { r ->
+                    val txt = r.readText()
+                    stdoutRef.append(txt.takeLast(64000))
+                }
+            } catch (_: Throwable) {}
+        }
+        val tErr = Thread {
+            try {
+                proc.errorStream.bufferedReader().use { r ->
+                    val txt = r.readText()
+                    stderrRef.append(txt.takeLast(32000))
+                }
+            } catch (_: Throwable) {}
+        }
+        tOut.start()
+        tErr.start()
+
+        val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
         if (!finished) proc.destroyForcibly()
+        tOut.join(2000)
+        tErr.join(2000)
         val code = if (finished) proc.exitValue() else 124
         AgentEventLog.log("info", "shell_exec", "$ ${cmd.take(60)} (exit $code)")
         return JSONObject()
             .put("command", cmd)
-            .put("cwd", runDir.absolutePath)
+            .put("cwd", runDir.canonicalPath)
+            .put("shell", shellBin)
             .put("exitCode", code)
-            .put("stdout", stdout.takeLast(64000))
-            .put("stderr", stderr.takeLast(32000))
+            .put("timedOut", !finished)
+            .put("stdout", stdoutRef.toString())
+            .put("stderr", stderrRef.toString())
             .put("durationMs", System.currentTimeMillis() - start)
     }
 }

@@ -4,11 +4,14 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.media.ImageReader
 import android.os.Handler
@@ -18,12 +21,83 @@ import android.util.Size
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 
 class CameraTool(private val context: Context, private val fileTools: FileWorkspaceTools) {
+
+    private fun pickSizeForPreset(sortedDesc: List<Size>, preset: String): Size {
+        if (sortedDesc.isEmpty()) return Size(1280, 720)
+        val maxSize = sortedDesc.first()
+        val minSize = sortedDesc.last()
+        return when (preset.lowercase(Locale.US)) {
+            "low", "small", "fast" ->
+                sortedDesc.firstOrNull { maxOf(it.width, it.height) <= 960 } ?: minSize
+            "medium", "balanced", "default" ->
+                sortedDesc.firstOrNull { maxOf(it.width, it.height) <= 1600 }
+                    ?: sortedDesc.firstOrNull { maxOf(it.width, it.height) <= 2048 }
+                    ?: maxSize
+            "high", "hd", "fhd" ->
+                sortedDesc.firstOrNull { maxOf(it.width, it.height) <= 2600 }
+                    ?: sortedDesc.getOrElse(sortedDesc.size / 3) { maxSize }
+            "max", "ultra", "full", "original" -> maxSize
+            else -> {
+                // Support exact "WxH" like "1920x1080" or "4032x3024"
+                val match = Regex("^(\\d{2,5})\\s*[xX*]\\s*(\\d{2,5})$").find(preset.trim())
+                if (match != null) {
+                    val reqW = match.groupValues[1].toIntOrNull() ?: 1280
+                    val reqH = match.groupValues[2].toIntOrNull() ?: 720
+                    pickClosestSize(sortedDesc, reqW, reqH)
+                } else {
+                    sortedDesc.firstOrNull { maxOf(it.width, it.height) <= 1600 } ?: maxSize
+                }
+            }
+        }
+    }
+
+    private fun pickClosestSize(sizes: List<Size>, reqW: Int, reqH: Int): Size {
+        if (sizes.isEmpty()) return Size(1280, 720)
+        val exact = sizes.firstOrNull {
+            (it.width == reqW && it.height == reqH) || (it.width == reqH && it.height == reqW)
+        }
+        if (exact != null) return exact
+        val targetPixels = reqW.toLong() * reqH.toLong()
+        return sizes.minByOrNull { s ->
+            val p = s.width.toLong() * s.height.toLong()
+            abs(p - targetPixels) + abs(s.width - reqW) * 500L + abs(s.height - reqH) * 500L
+        } ?: sizes.first()
+    }
+
+    private fun formatMp(s: Size): Double {
+        return Math.round((s.width.toDouble() * s.height.toDouble() / 1_000_000.0) * 10.0) / 10.0
+    }
+
+    private fun buildDownscaledPreviewBase64(jpegBytes: ByteArray): Pair<String, Boolean> {
+        if (jpegBytes.size <= 1_800_000) {
+            return Base64.encodeToString(jpegBytes, Base64.NO_WRAP) to false
+        }
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, bounds)
+            var sample = 1
+            while ((bounds.outWidth / sample) > 1280 || (bounds.outHeight / sample) > 1280) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, opts) ?: return "" to false
+            val baos = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+            bmp.recycle()
+            Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP) to true
+        } catch (_: Throwable) {
+            "" to false
+        }
+    }
 
     fun listCameras(): JSONObject {
         val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
@@ -36,19 +110,85 @@ class CameraTool(private val context: Context, private val fileTools: FileWorksp
                 CameraCharacteristics.LENS_FACING_BACK -> "back"
                 else -> "external"
             }
-            arr.put(JSONObject().put("id", id).put("facing", facing))
+            val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val sizes = map?.getOutputSizes(ImageFormat.JPEG)
+                ?.toList()
+                .orEmpty()
+                .sortedByDescending { it.width.toLong() * it.height.toLong() }
+
+            val maxS = sizes.firstOrNull()
+            val minS = sizes.lastOrNull()
+            val presets = JSONObject()
+            for (p in listOf("low", "medium", "high", "max")) {
+                val chosen = pickSizeForPreset(sizes, p)
+                presets.put(p, "${chosen.width}x${chosen.height} (${formatMp(chosen)}MP)")
+            }
+            val supportedArr = JSONArray()
+            for (s in sizes.take(24)) {
+                supportedArr.put("${s.width}x${s.height} (${formatMp(s)}MP)")
+            }
+            val flashSupported = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+
+            val camObj = JSONObject()
+                .put("id", id)
+                .put("facing", facing)
+                .put("flashSupported", flashSupported)
+                .put("presets", presets)
+                .put("supportedSizes", supportedArr)
+                .put("supportedCount", sizes.size)
+            if (maxS != null) {
+                camObj
+                    .put("maxResolution", "${maxS.width}x${maxS.height}")
+                    .put("maxWidth", maxS.width)
+                    .put("maxHeight", maxS.height)
+                    .put("maxMegapixels", formatMp(maxS))
+            }
+            if (minS != null) {
+                camObj.put("minResolution", "${minS.width}x${minS.height}")
+            }
+            arr.put(camObj)
         }
-        return JSONObject().put("cameras", arr).put("count", arr.length())
+        return JSONObject()
+            .put("cameras", arr)
+            .put("count", arr.length())
+            .put("qualityPresets", JSONArray().put("low").put("medium").put("high").put("max"))
+            .put("note", "Có thể truyền quality = low | medium | high | max hoặc độ phân giải cụ thể như '1920x1080', kèm jpegQuality (1-100).")
+    }
+
+    fun capturePhoto(facingPref: String = "back", targetDir: String? = null): JSONObject {
+        val params = JSONObject().put("facing", facingPref)
+        if (!targetDir.isNullOrBlank()) params.put("dir", targetDir)
+        return capturePhoto(params)
     }
 
     @SuppressLint("MissingPermission")
-    fun capturePhoto(facingPref: String = "back", targetDir: String? = null): JSONObject {
+    fun capturePhoto(params: JSONObject): JSONObject {
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         if (!granted) {
-            throw SecurityException("Chưa cấp quyền Camera cho MyAI Extended. Hãy mở ứng dụng trên Android và bấm 'Cấp quyền Camera'.")
+            throw SecurityException("Chưa cấp quyền Camera cho MyAI Extended. Hãy mở ứng dụng trên Android và bấm 'Camera / TB'.")
         }
         val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
             ?: throw IllegalStateException("CameraManager không khả dụng.")
+
+        val facingPref = params.optString("facing", "back").ifBlank { "back" }
+        val requestedCamId = params.optString("cameraId", "").trim()
+        val qualityPref = params.optString("quality", "medium").ifBlank { "medium" }
+        val reqWidth = params.optInt("width", 0)
+        val reqHeight = params.optInt("height", 0)
+        val flashPref = params.optString("flash", "off").lowercase(Locale.US)
+        val targetDir = params.optString("dir", "").ifBlank { null }
+
+        val defaultJpegQ = when (qualityPref.lowercase(Locale.US)) {
+            "low", "small", "fast" -> 75
+            "high", "hd", "fhd" -> 93
+            "max", "ultra", "full", "original" -> 98
+            else -> 88
+        }
+        val jpegQuality = if (params.has("jpegQuality") && !params.isNull("jpegQuality")) {
+            params.optInt("jpegQuality", defaultJpegQ).coerceIn(10, 100)
+        } else {
+            defaultJpegQ
+        }
 
         val desiredFacing = if (facingPref.equals("front", ignoreCase = true)) {
             CameraCharacteristics.LENS_FACING_FRONT
@@ -56,20 +196,27 @@ class CameraTool(private val context: Context, private val fileTools: FileWorksp
             CameraCharacteristics.LENS_FACING_BACK
         }
 
-        val cameraId = cm.cameraIdList.firstOrNull { id ->
-            cm.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == desiredFacing
-        } ?: cm.cameraIdList.firstOrNull()
-            ?: throw IllegalStateException("Không tìm thấy camera nào trên thiết bị.")
+        val cameraId = if (requestedCamId.isNotEmpty() && cm.cameraIdList.contains(requestedCamId)) {
+            requestedCamId
+        } else {
+            cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == desiredFacing
+            } ?: cm.cameraIdList.firstOrNull()
+                ?: throw IllegalStateException("Không tìm thấy camera nào trên thiết bị.")
+        }
 
         val chars = cm.getCameraCharacteristics(cameraId)
+        val flashAvailable = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-        val sizes = map?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
-        // Pick a crisp, fast resolution (~1280px wide) to keep upload & vision super fast
-        val chosenSize: Size = sizes
-            .filter { it.width <= 1600 && it.height <= 1600 }
-            .maxByOrNull { it.width * it.height }
-            ?: sizes.minByOrNull { it.width * it.height }
-            ?: Size(1280, 720)
+        val sizes = map?.getOutputSizes(ImageFormat.JPEG)
+            ?.toList()
+            .orEmpty()
+            .sortedByDescending { it.width.toLong() * it.height.toLong() }
+
+        val chosenSize: Size = when {
+            reqWidth > 0 && reqHeight > 0 -> pickClosestSize(sizes, reqWidth, reqHeight)
+            else -> pickSizeForPreset(sizes, qualityPref)
+        }
 
         val thread = HandlerThread("MyAICamera2").apply { start() }
         val handler = Handler(thread.looper)
@@ -104,12 +251,21 @@ class CameraTool(private val context: Context, private val fileTools: FileWorksp
                         camera.createCaptureSession(listOf(reader.surface), object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(session: CameraCaptureSession) {
                                 try {
-                                    val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                                    val reqBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                                         addTarget(reader.surface)
                                         set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-                                        set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                                    }.build()
-                                    session.capture(req, null, handler)
+                                        set(CaptureRequest.JPEG_QUALITY, jpegQuality.toByte())
+                                        if (flashAvailable && flashPref == "on") {
+                                            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH)
+                                            set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_SINGLE)
+                                        } else if (flashAvailable && flashPref == "auto") {
+                                            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH)
+                                        } else {
+                                            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                                            set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
+                                        }
+                                    }
+                                    session.capture(reqBuilder.build(), null, handler)
                                 } catch (t: Throwable) {
                                     errRef.compareAndSet(null, t)
                                     doneLatch.countDown()
@@ -140,16 +296,19 @@ class CameraTool(private val context: Context, private val fileTools: FileWorksp
                 }
             }, handler)
 
-            val ok = doneLatch.await(15, TimeUnit.SECONDS)
-            if (!ok) throw IllegalStateException("Chụp ảnh bị timeout sau 15 giây.")
+            val ok = doneLatch.await(20, TimeUnit.SECONDS)
+            if (!ok) throw IllegalStateException("Chụp ảnh bị timeout sau 20 giây.")
             errRef.get()?.let { throw it }
             val jpegBytes = imageBytesRef.get() ?: throw IllegalStateException("Không thu được dữ liệu ảnh JPEG.")
 
             val baseDir = fileTools.resolveSafePath(targetDir, allowRoot = true)
             val outDir = File(baseDir, ".myai-captures").apply { mkdirs() }
-            val outFile = File(outDir, "cam-${facingPref}-${System.currentTimeMillis()}.jpg")
+            val qTag = qualityPref.replace(Regex("[^a-zA-Z0-9x]"), "").take(16).ifBlank { "med" }
+            val outFile = File(outDir, "cam-${facingPref}-${qTag}-${System.currentTimeMillis()}.jpg")
             outFile.writeBytes(jpegBytes)
-            AgentEventLog.log("info", "camera_capture", "Chụp ảnh ${outFile.name} (${jpegBytes.size} bytes)")
+            AgentEventLog.log("info", "camera_capture", "Chụp ${chosenSize.width}x${chosenSize.height} (Q$jpegQuality) -> ${outFile.name} (${jpegBytes.size}B)")
+
+            val (previewB64, previewDownscaled) = buildDownscaledPreviewBase64(jpegBytes)
 
             return JSONObject()
                 .put("path", outFile.absolutePath)
@@ -157,9 +316,15 @@ class CameraTool(private val context: Context, private val fileTools: FileWorksp
                 .put("size", jpegBytes.size)
                 .put("width", chosenSize.width)
                 .put("height", chosenSize.height)
+                .put("megapixels", formatMp(chosenSize))
+                .put("qualityRequested", if (reqWidth > 0 && reqHeight > 0) "${reqWidth}x${reqHeight}" else qualityPref)
+                .put("jpegQuality", jpegQuality)
+                .put("cameraId", cameraId)
                 .put("facing", facingPref)
+                .put("flash", if (flashAvailable) flashPref else "unsupported")
                 .put("mimeType", "image/jpeg")
-                .put("previewBase64", if (jpegBytes.size <= 2 * 1024 * 1024) Base64.encodeToString(jpegBytes, Base64.NO_WRAP) else "")
+                .put("previewDownscaled", previewDownscaled)
+                .put("previewBase64", previewB64)
         } finally {
             try { openedCamera?.close() } catch (_: Throwable) {}
             try { reader.close() } catch (_: Throwable) {}

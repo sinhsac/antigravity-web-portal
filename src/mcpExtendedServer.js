@@ -188,29 +188,55 @@ const TOOL_DEFINITIONS = [
   {
     name: 'extended_camera_capture',
     description:
-      'List available cameras or capture a photo directly from the attached Extended Device (Android phone / PC B) camera. When capturing, saves the JPEG in workspace and returns the image directly for visual inspection.',
+      'List cameras (with all hardware-supported resolutions, megapixels, flash & low/medium/high/max presets) or capture a photo on the attached Extended Device (Android phone / PC B) at any supported quality/resolution. Saves the full-resolution JPEG inside Workspace and returns an inline image for visual inspection.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['capture', 'list'], description: 'Defaults to capture.' },
+        action: { type: 'string', enum: ['capture', 'list'], description: 'Use "list" first to inspect hardware-supported resolutions/presets, or "capture" to take a photo (default: capture).' },
         facing: { type: 'string', enum: ['back', 'front'], description: 'Camera lens facing (default: back).' },
-        dir: { type: 'string', description: 'Directory to save photo into (optional, defaults to active workspace).' },
+        cameraId: { type: 'string', description: 'Optional exact cameraId returned by action="list".' },
+        quality: {
+          type: 'string',
+          description: 'Resolution preset ("low" | "medium" | "high" | "max") or exact "WxH" resolution supported by device (e.g. "1920x1080", "4032x3024"). Default: "medium".',
+        },
+        width: { type: 'number', description: 'Optional target pixel width (picks closest hardware-supported resolution).' },
+        height: { type: 'number', description: 'Optional target pixel height (picks closest hardware-supported resolution).' },
+        jpegQuality: { type: 'number', description: 'JPEG compression quality 10..100 (default: 75 for low, 88 for medium, 93 for high, 98 for max).' },
+        flash: { type: 'string', enum: ['off', 'auto', 'on'], description: 'Flash mode if supported by camera (default: off).' },
+        dir: { type: 'string', description: 'Directory inside Workspace to save photo into (optional, defaults to active workspace).' },
       },
     },
   },
   {
     name: 'extended_browser',
     description:
-      'Control the browser / WebView on the attached Extended Device (Android / PC B): open a URL, fetch HTTP content, evaluate JavaScript in the WebView, or take a WebView screenshot (returned directly as an image).',
+      'Browse the web on the attached Extended Device (Android Chrome / Chromium WebView or PC B Chrome/Edge): detect installed browsers (list_browsers), open URLs in Google Chrome (open with engine="chrome"), navigate & read JS-rendered pages (navigate, get_content), interact with page elements (click, type, scroll, back, forward, reload), execute JavaScript (eval), capture screenshots (screenshot), or perform fast HTTP requests (fetch). Works in background via offscreen Chromium WebView on Android.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['open', 'fetch', 'eval', 'screenshot'], description: 'Browser action to run on Device B.' },
-        url: { type: 'string', description: 'Target http(s) URL (for open, fetch, or optional for screenshot).' },
+        action: {
+          type: 'string',
+          enum: ['list_browsers', 'open', 'navigate', 'get_content', 'click', 'type', 'scroll', 'back', 'forward', 'reload', 'eval', 'screenshot', 'fetch'],
+          description: 'Browser action to perform on Device B.',
+        },
+        engine: {
+          type: 'string',
+          enum: ['auto', 'chrome', 'webview', 'system'],
+          description: 'Browser engine: "chrome" opens real Google Chrome app on Android/PC; "webview" uses built-in Chromium WebView for full DOM/JS/click/screenshot automation (default: auto).',
+        },
+        url: { type: 'string', description: 'Target http(s) URL (for open, navigate, fetch, or optional for screenshot/get_content).' },
+        selector: { type: 'string', description: 'CSS selector for click or type actions.' },
+        text: { type: 'string', description: 'Visible button/link text (for click) or text to input (for type).' },
+        submit: { type: 'boolean', description: 'Whether to submit the form after typing (for type).' },
+        direction: { type: 'string', enum: ['down', 'up', 'top', 'bottom'], description: 'Scroll direction (for scroll).' },
+        amount: { type: 'number', description: 'Pixels to scroll (for scroll, default: 700).' },
+        waitMs: { type: 'number', description: 'Extra milliseconds to wait after page load for SPA JS hydration (for navigate, default: 900).' },
+        maxChars: { type: 'number', description: 'Max extracted text characters (for navigate/get_content, default: 20000).' },
         method: { type: 'string', description: 'HTTP method for fetch (default: GET).' },
+        headers: { type: 'object', description: 'Optional HTTP headers for fetch.' },
         body: { type: 'string', description: 'Optional request body for fetch.' },
         script: { type: 'string', description: 'JavaScript code to run in WebView (for eval).' },
-        dir: { type: 'string', description: 'Directory to save screenshot into (optional).' },
+        dir: { type: 'string', description: 'Directory inside Workspace to save screenshot into (optional).' },
       },
       required: ['action'],
     },
@@ -234,12 +260,17 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: 'extended_shell',
-    description: 'Execute a shell command on the attached Extended Device (Android sh or PC B shell) inside its workspace.',
+    description:
+      'Execute a shell command on the attached Extended Device (Android /system/bin/sh or PC B PowerShell/cmd/bash) inside its configured Workspace. Supports stdin piping, custom timeout (5-120s), shell selection, and environment variables.',
     inputSchema: {
       type: 'object',
       properties: {
         command: { type: 'string', description: 'Shell command to execute.' },
-        cwd: { type: 'string', description: 'Working directory on Extended Device B (optional, defaults to active workspace).' },
+        cwd: { type: 'string', description: 'Working directory strictly inside Workspace on Extended Device B (optional, defaults to active workspace).' },
+        stdin: { type: 'string', description: 'Optional text to pipe into process standard input.' },
+        timeoutSec: { type: 'number', description: 'Command timeout in seconds (5..120, default: 45).' },
+        shell: { type: 'string', enum: ['auto', 'sh', 'bash', 'powershell', 'cmd'], description: 'Preferred shell executable (default: auto).' },
+        env: { type: 'object', description: 'Optional key-value map of extra environment variables.' },
       },
       required: ['command'],
     },
@@ -402,12 +433,28 @@ async function executeToolCall(authCtx, toolName, args = {}) {
         return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
       }
       const facing = args.facing === 'front' ? 'front' : 'back';
-      const data = await callJailedRpc('camera_capture', { facing, dir: args.dir || effectiveCwd }, 60000);
-      record('camera_capture', `MCP camera_capture (${facing}) -> ${data.filename || data.path}`);
+      const camParams = {
+        facing,
+        dir: args.dir || effectiveCwd,
+        quality: args.quality || 'medium',
+      };
+      if (args.cameraId) camParams.cameraId = String(args.cameraId);
+      if (typeof args.width === 'number' && args.width > 0) camParams.width = Math.round(args.width);
+      if (typeof args.height === 'number' && args.height > 0) camParams.height = Math.round(args.height);
+      if (typeof args.jpegQuality === 'number') camParams.jpegQuality = Math.round(args.jpegQuality);
+      if (args.flash) camParams.flash = String(args.flash);
+
+      const data = await callJailedRpc('camera_capture', camParams, 60000);
+      record(
+        'camera_capture',
+        `MCP camera_capture (${facing}, ${data.width || '?'}x${data.height || '?'}, Q${data.jpegQuality || '?'}) -> ${data.filename || data.path}`
+      );
+      const mpInfo = data.megapixels ? ` • ${data.megapixels}MP` : '';
+      const downNote = data.previewDownscaled ? ' (preview rút gọn, file gốc độ phân giải đầy đủ đã lưu trong Workspace)' : '';
       const content = [
         {
           type: 'text',
-          text: `Đã chụp ảnh từ camera ${facing} trên "${agent.name}": ${data.path} (${data.size} bytes, ${data.width || '?'}x${data.height || '?'})`,
+          text: `Đã chụp ảnh từ camera ${facing} trên "${agent.name}": ${data.path} (${data.size} bytes, ${data.width || '?'}x${data.height || '?'}${mpInfo}, JPEG Q${data.jpegQuality || '?'})${downNote}`,
         },
       ];
       if (data.previewBase64) {
@@ -422,15 +469,57 @@ async function executeToolCall(authCtx, toolName, args = {}) {
 
     if (toolName === 'extended_browser') {
       const action = String(args.action || '').trim();
+      if (action === 'list_browsers') {
+        const data = await callJailedRpc('browser_list', {}, 20000);
+        return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
       if (action === 'open') {
-        const data = await callJailedRpc('browser_open', { url: args.url }, 20000);
-        record('browser_open', `MCP browser_open ${args.url}`);
+        const data = await callJailedRpc('browser_open', { url: args.url, engine: args.engine || 'auto' }, 20000);
+        record('browser_open', `MCP browser_open (${args.engine || 'auto'}) ${args.url}`);
+        return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+      if (action === 'navigate') {
+        const data = await callJailedRpc(
+          'browser_navigate',
+          {
+            url: args.url,
+            engine: args.engine || 'webview',
+            waitMs: args.waitMs,
+            maxChars: args.maxChars,
+          },
+          45000
+        );
+        record('browser_navigate', `MCP browser_navigate ${args.url}`);
+        return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+      if (action === 'get_content') {
+        const data = await callJailedRpc(
+          'browser_get_content',
+          { url: args.url || '', maxChars: args.maxChars },
+          30000
+        );
+        return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+      if (['click', 'type', 'scroll', 'back', 'forward', 'reload'].includes(action)) {
+        const data = await callJailedRpc(
+          'browser_action',
+          {
+            op: action,
+            selector: args.selector || '',
+            text: args.text || '',
+            submit: Boolean(args.submit),
+            direction: args.direction || 'down',
+            amount: args.amount || 700,
+          },
+          30000
+        );
+        record(`browser_${action}`, `MCP browser ${action}`);
         return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
       }
       if (action === 'fetch') {
         const data = await callJailedRpc(
           'browser_fetch',
-          { url: args.url, method: args.method || 'GET', body: args.body },
+          { url: args.url, method: args.method || 'GET', headers: args.headers, body: args.body },
           35000
         );
         record('browser_fetch', `MCP browser_fetch ${args.url}`);
@@ -482,7 +571,16 @@ async function executeToolCall(authCtx, toolName, args = {}) {
     if (toolName === 'extended_shell') {
       const cmd = String(args.command || '').trim();
       if (!cmd) throw new Error('Thiếu tham số command.');
-      const data = await callJailedRpc('exec_shell', { command: cmd, cwd: args.cwd || effectiveCwd }, 65000);
+      const timeoutSec = Math.min(120, Math.max(5, Number(args.timeoutSec || 45)));
+      const shellParams = {
+        command: cmd,
+        cwd: args.cwd || effectiveCwd,
+        timeoutSec,
+        shell: args.shell || 'auto',
+      };
+      if (typeof args.stdin === 'string') shellParams.stdin = args.stdin;
+      if (args.env && typeof args.env === 'object') shellParams.env = args.env;
+      const data = await callJailedRpc('exec_shell', shellParams, (timeoutSec + 12) * 1000);
       record('shell', `MCP shell: ${cmd.slice(0, 60)}`);
       return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
     }
@@ -520,7 +618,7 @@ async function handleJsonRpcMessage(authCtx, msg) {
         },
         serverInfo: {
           name: 'myai-extended',
-          version: '1.5.1',
+          version: '1.6.0',
         },
       },
     };
