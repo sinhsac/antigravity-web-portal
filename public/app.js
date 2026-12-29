@@ -25,6 +25,8 @@
     activeRuns: [],
     currentConvId: null,
     currentConv: null,
+    pendingNewTitle: '',
+    renameTarget: null,
     models: [],
     workspaces: [],
     quickPrompts: [],
@@ -118,6 +120,14 @@
     codeViewerTitle: $('code-viewer-title'),
     codeViewerCode: $('code-viewer-code'),
     btnCodeViewerCopy: $('btn-code-viewer-copy'),
+    modalRename: $('modal-rename'),
+    renameModalHeading: $('rename-modal-heading'),
+    renameForm: $('rename-form'),
+    renameInput: $('rename-input'),
+    renameHint: $('rename-hint'),
+    renameCharCount: $('rename-char-count'),
+    btnRenameReset: $('btn-rename-reset'),
+    btnRenameSave: $('btn-rename-save'),
     selectAgent: $('select-agent'),
     selectExtAgent: $('select-ext-agent'),
     extBridgeBar: $('ext-bridge-bar'),
@@ -1016,6 +1026,7 @@
           ${c.isRunning ? '<span class="conv-running-dot" title="Đang chạy"></span>' : ''}
           <span class="conv-item-title">${c.pinned ? '📌 ' : ''}${escapeHtml(c.title)}</span>
           <span class="conv-item-actions">
+            <button class="icon-btn icon-btn-xs btn-rename" title="Đổi tên">✎</button>
             <button class="icon-btn icon-btn-xs btn-pin" title="${c.pinned ? 'Bỏ ghim' : 'Ghim'}">📌</button>
             <button class="icon-btn icon-btn-xs btn-del icon-btn-danger" title="Xóa">🗑</button>
           </span>
@@ -1027,9 +1038,14 @@
       `;
 
       item.addEventListener('click', (e) => {
-        if (e.target.closest('.btn-pin') || e.target.closest('.btn-del')) return;
+        if (e.target.closest('.btn-rename') || e.target.closest('.btn-pin') || e.target.closest('.btn-del')) return;
         openConversation(c.id);
         closeMobileSidebar();
+      });
+
+      item.querySelector('.btn-rename').addEventListener('click', (e) => {
+        e.stopPropagation();
+        openRenameModal({ id: c.id, title: c.title || '', isNew: false });
       });
 
       item.querySelector('.btn-pin').addEventListener('click', async (e) => {
@@ -1080,14 +1096,15 @@
     }
     state.currentConvId = null;
     state.currentConv = null;
+    state.pendingNewTitle = '';
     localStorage.removeItem(STORAGE_LAST_CONV_KEY);
     if (updateUrl) {
       syncUrlToConversation(null, { replace: updateUrl === 'replace' });
     }
     els.currentTitle.textContent = 'Cuộc trò chuyện mới';
-    els.btnRenameCurrent.classList.add('hidden');
+    els.btnRenameCurrent.classList.remove('hidden');
     els.btnExportMd?.classList.add('hidden');
-    els.btnSheetRename?.classList.add('hidden');
+    els.btnSheetRename?.classList.remove('hidden');
     els.btnSheetExport?.classList.add('hidden');
     els.currentIdBadge.classList.add('hidden');
     els.artifactsBar.classList.add('hidden');
@@ -2717,11 +2734,15 @@
     els.promptInput.value = '';
     autoResizeTextarea();
 
+    const initialTitle = !state.currentConvId ? (state.pendingNewTitle || '') : '';
+    state.pendingNewTitle = '';
+
     await consumeChatSse(
       '/api/chat/stream',
       {
         prompt,
         conversationId: state.currentConvId || '',
+        title: initialTitle,
         model: els.selectModel.value,
         mode: els.selectMode.value,
         effort: els.selectEffort.value,
@@ -3495,22 +3516,98 @@
     saveLocalPrefs();
   });
 
-  els.btnRenameCurrent.addEventListener('click', async () => {
-    if (!state.currentConvId) return;
-    const next = prompt('Nhập tiêu đề mới cho cuộc trò chuyện:', els.currentTitle.textContent);
-    if (!next || !next.trim()) return;
+  function openRenameModal({ id = '', title = '', isNew = false } = {}) {
+    state.renameTarget = { id: id || '', isNew: Boolean(isNew || !id) };
+    const cleanVal = title === 'Cuộc trò chuyện mới' ? '' : String(title || '');
+    els.renameModalHeading.textContent = state.renameTarget.isNew
+      ? '✎ Đặt tên cho cuộc hội thoại mới'
+      : '✎ Đổi tên cuộc hội thoại';
+    els.renameHint.textContent = state.renameTarget.isNew
+      ? 'Tên này sẽ được tự động gắn khi bạn gửi tin nhắn đầu tiên.'
+      : 'Tên sẽ được lưu trên máy chủ và đồng bộ trong danh sách hội thoại.';
+    els.btnRenameReset?.classList.toggle('hidden', state.renameTarget.isNew);
+    els.renameInput.value = cleanVal;
+    els.renameCharCount.textContent = `${cleanVal.length}/200`;
+    els.modalRename.classList.remove('hidden');
+    setTimeout(() => {
+      els.renameInput.focus();
+      els.renameInput.select();
+    }, 30);
+  }
+
+  function closeRenameModal() {
+    els.modalRename?.classList.add('hidden');
+    state.renameTarget = null;
+  }
+
+  async function submitRename(nextTitle, { resetTitle = false } = {}) {
+    const target = state.renameTarget;
+    if (!target) return;
+    const clean = String(nextTitle || '').trim().slice(0, 200);
+
+    if (target.isNew) {
+      state.pendingNewTitle = resetTitle ? '' : clean;
+      els.currentTitle.textContent = state.pendingNewTitle || 'Cuộc trò chuyện mới';
+      closeRenameModal();
+      showToast(
+        state.pendingNewTitle
+          ? `Đã đặt tên hội thoại mới: "${state.pendingNewTitle}"`
+          : 'Sẽ dùng tên tự động cho cuộc hội thoại mới',
+        'success'
+      );
+      return;
+    }
+
+    if (!resetTitle && !clean) {
+      showToast('Vui lòng nhập tên cuộc hội thoại hoặc bấm "Tên tự động".', 'error');
+      els.renameInput.focus();
+      return;
+    }
+
+    els.btnRenameSave.disabled = true;
     try {
-      await apiFetch(`/api/conversations/${encodeURIComponent(state.currentConvId)}`, {
+      const res = await apiFetch(`/api/conversations/${encodeURIComponent(target.id)}`, {
         method: 'PATCH',
-        body: { title: next.trim() },
+        body: resetTitle ? { resetTitle: true, title: '' } : { title: clean },
       });
-      els.currentTitle.textContent = next.trim();
+      const resolvedTitle = res?.title || clean || `Session ${target.id.slice(0, 8)}`;
+      if (state.currentConvId === target.id) {
+        els.currentTitle.textContent = resolvedTitle;
+        if (state.currentConv) state.currentConv.title = resolvedTitle;
+      }
+      closeRenameModal();
       await loadConversations();
-      showToast('Đã đổi tên & đồng bộ', 'success');
+      showToast(resetTitle ? 'Đã khôi phục tên tự động' : 'Đã lưu tên cuộc hội thoại', 'success');
     } catch (err) {
       showToast(err.message, 'error');
+    } finally {
+      els.btnRenameSave.disabled = false;
     }
+  }
+
+  els.renameInput?.addEventListener('input', () => {
+    els.renameCharCount.textContent = `${els.renameInput.value.length}/200`;
   });
+
+  els.renameForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitRename(els.renameInput.value, { resetTitle: false });
+  });
+
+  els.btnRenameReset?.addEventListener('click', () => {
+    submitRename('', { resetTitle: true });
+  });
+
+  const openCurrentRename = () => {
+    if (state.currentConvId) {
+      openRenameModal({ id: state.currentConvId, title: els.currentTitle.textContent, isNew: false });
+    } else {
+      openRenameModal({ id: '', title: state.pendingNewTitle || '', isNew: true });
+    }
+  };
+
+  els.btnRenameCurrent.addEventListener('click', openCurrentRename);
+  els.currentTitle?.addEventListener('click', openCurrentRename);
 
   els.currentIdBadge.addEventListener('click', () => {
     const full = els.currentIdBadge.dataset.fullId;

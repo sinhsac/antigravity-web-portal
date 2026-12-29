@@ -1031,7 +1031,7 @@ app.get('/api/conversations/:id/artifacts/:name', auth.requireAuth, async (req, 
   }
 });
 
-app.patch('/api/conversations/:id', auth.requireAuth, async (req, res) => {
+async function handleConversationPatch(req, res) {
   const target = resolveTargetAgent(req, res);
   if (!target) return;
   const id = req.params.id;
@@ -1039,7 +1039,11 @@ app.patch('/api/conversations/:id', auth.requireAuth, async (req, res) => {
     return res.status(400).json({ error: 'Invalid conversation ID' });
   }
   const patch = {};
-  if (typeof req.body?.title === 'string') patch.title = req.body.title.trim().slice(0, 200);
+  if (req.body?.resetTitle === true) {
+    patch.title = '';
+  } else if (typeof req.body?.title === 'string') {
+    patch.title = req.body.title.trim().slice(0, 200);
+  }
   if (typeof req.body?.pinned === 'boolean') patch.pinned = req.body.pinned;
   if (typeof req.body?.cwd === 'string') patch.cwd = req.body.cwd.trim();
   if (typeof req.body?.model === 'string') patch.model = req.body.model.trim();
@@ -1055,8 +1059,15 @@ app.patch('/api/conversations/:id', auth.requireAuth, async (req, res) => {
 
   const updated = cloudSync.upsertConversationMeta(id, patch);
   cloudSync.syncConversationToCloud(req.authToken, updated).catch(() => {});
-  res.json({ conversation: updated });
-});
+  const refreshed = agyService.listConversations({ limit: 500 }).find((c) => c.id === id);
+  res.json({
+    conversation: updated,
+    title: refreshed?.title || updated.title || `Session ${id.slice(0, 8)}`,
+  });
+}
+
+app.patch('/api/conversations/:id', auth.requireAuth, handleConversationPatch);
+app.post('/api/conversations/:id/rename', auth.requireAuth, handleConversationPatch);
 
 app.delete('/api/conversations/:id', auth.requireAuth, async (req, res) => {
   const target = resolveTargetAgent(req, res);
@@ -1134,6 +1145,7 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
   const {
     prompt,
     conversationId,
+    title,
     model,
     mode,
     effort,
@@ -1143,6 +1155,7 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
     extendedCwd,
     disableExtended,
   } = req.body || {};
+  const cleanTitle = typeof title === 'string' ? title.trim().slice(0, 200) : '';
 
   if (!prompt || !String(prompt).trim()) {
     return res.status(400).json({ error: 'Prompt không được để trống.' });
@@ -1213,6 +1226,7 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
       run = await agentHub.startRemoteChatRun(target.id, {
         prompt: effectivePrompt,
         conversationId: conversationId || '',
+        title: cleanTitle,
         model: model || '',
         mode: mode || config.defaultMode,
         effort: effort || '',
@@ -1241,6 +1255,7 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
     run = agyService.startChatRun({
       prompt: effectivePrompt,
       conversationId: conversationId || '',
+      title: cleanTitle,
       model: model || config.defaultModel,
       mode: mode || config.defaultMode,
       effort: effort || config.defaultEffort,

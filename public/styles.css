@@ -708,6 +708,16 @@ button, select, input, textarea {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 2px 5px;
+  margin-left: -5px;
+  transition: background-color 0.15s ease;
+}
+.current-title:hover {
+  background: var(--bg-subtle);
+}
+  text-overflow: ellipsis;
   max-width: 320px;
 }
 .id-badge {

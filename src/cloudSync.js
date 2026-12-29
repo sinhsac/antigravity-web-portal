@@ -135,6 +135,9 @@ function upsertConversationMeta(conversationId, patch) {
     conversation_id: conversationId,
     updated_at: new Date().toISOString(),
   };
+  if (patch && Object.prototype.hasOwnProperty.call(patch, 'title') && !String(patch.title || '').trim()) {
+    delete next.title;
+  }
   meta.conversations[conversationId] = next;
   saveLocalMeta(meta);
   return next;

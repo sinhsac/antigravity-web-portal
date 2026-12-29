@@ -798,11 +798,19 @@ class AgentRuntime:
     def update_conversation_meta(self, cid: str, patch: Dict[str, Any]) -> Dict[str, Any]:
         meta = load_meta()
         prev = meta["conversations"].get(cid, {})
-        prev.update(patch or {})
+        p = dict(patch or {})
+        if "title" in p and not str(p.get("title") or "").strip():
+            p.pop("title", None)
+            prev.pop("title", None)
+        prev.update(p)
         prev["updated_at"] = iso_now()
         meta["conversations"][cid] = prev
         save_meta(meta)
-        return {"conversation": prev}
+        list_match = next((c for c in self.list_conversations(limit=500)["conversations"] if c["id"] == cid), None)
+        return {
+            "conversation": prev,
+            "title": (list_match or {}).get("title") or prev.get("title") or f"Session {cid[:8]}",
+        }
 
     def delete_conversation(self, cid: str) -> Dict[str, Any]:
         if not CONVERSATION_ID_RE.match(cid):
@@ -857,8 +865,11 @@ class AgentRuntime:
 
         run_id = str(params.get("runId") or uuid.uuid4())
         conv_id = str(params.get("conversationId") or "").strip()
+        custom_title = str(params.get("title") or "").strip()[:200]
         if conv_id and not CONVERSATION_ID_RE.match(conv_id):
             raise ValueError("conversationId không hợp lệ.")
+        if conv_id and custom_title:
+            self.update_conversation_meta(conv_id, {"title": custom_title})
 
         stale_to_kill: List[subprocess.Popen] = []
         with self._lock:
@@ -1028,6 +1039,8 @@ class AgentRuntime:
                         )
                         if cid and not run_info["conversationId"]:
                             run_info["conversationId"] = cid
+                            if custom_title:
+                                self.update_conversation_meta(cid, {"title": custom_title})
 
                         ev_name = parsed.get("event") or "agy_event"
                         if ev_name == "step_update":

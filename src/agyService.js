@@ -798,6 +798,7 @@ function startChatRun(options) {
   const {
     prompt,
     conversationId = '',
+    title = '',
     model = config.defaultModel,
     mode = config.defaultMode,
     effort = config.defaultEffort,
@@ -805,6 +806,7 @@ function startChatRun(options) {
     disableSlashCommands = false,
     authToken = null,
   } = options;
+  const customTitle = String(title || '').trim().slice(0, 200);
 
   if (!prompt || !String(prompt).trim()) {
     throw new Error('Prompt không được để trống.');
@@ -951,12 +953,16 @@ function startChatRun(options) {
     // Update local + cloud sync metadata
     if (runState.conversationId) {
       const existing = cloudSync.getConversationMeta(runState.conversationId) || {};
-      const updated = cloudSync.upsertConversationMeta(runState.conversationId, {
+      const patch = {
         cwd: resolvedCwd,
         model,
         last_prompt: String(prompt).slice(0, 500),
         last_response_preview: runState.finalResponse.slice(0, 1000) || existing.last_response_preview || '',
-      });
+      };
+      if (customTitle && !existing.title) {
+        patch.title = customTitle;
+      }
+      const updated = cloudSync.upsertConversationMeta(runState.conversationId, patch);
       if (authToken) {
         cloudSync.syncConversationToCloud(authToken, updated);
       }
@@ -1003,11 +1009,13 @@ function startChatRun(options) {
       runState.conversationId;
     if (cid && !runState.conversationId) {
       runState.conversationId = cid;
-      cloudSync.upsertConversationMeta(cid, {
+      const initPatch = {
         cwd: resolvedCwd,
         model,
         last_prompt: String(prompt).slice(0, 500),
-      });
+      };
+      if (customTitle) initPatch.title = customTitle;
+      cloudSync.upsertConversationMeta(cid, initPatch);
     }
 
     if (parsed.event === 'init') {
