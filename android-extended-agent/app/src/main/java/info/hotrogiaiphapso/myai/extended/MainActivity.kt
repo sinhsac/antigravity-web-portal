@@ -15,10 +15,12 @@ import android.view.ViewGroup
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -29,22 +31,42 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
+
+    private data class PrimaryAgentItem(
+        val id: String,
+        val name: String,
+        val platform: String,
+        val online: Boolean
+    ) {
+        override fun toString(): String {
+            val dot = if (online) "🟢" else "⚪"
+            return "$dot $name ($platform)"
+        }
+    }
 
     private val io = Executors.newSingleThreadExecutor()
     private val http = OkHttpClient()
 
     private lateinit var statusView: TextView
+    private lateinit var otgInfoView: TextView
     private lateinit var logsView: TextView
     private lateinit var etUser: EditText
     private lateinit var etPass: EditText
+    private lateinit var spinnerParent: Spinner
     private lateinit var etName: EditText
     private lateinit var etServer: EditText
     private lateinit var etKey: EditText
+    private lateinit var etParentId: EditText
     private lateinit var etWorkspace: EditText
-    private lateinit var webView: WebView
+    private var webView: WebView? = null
+
+    private val primaryAgents = mutableListOf<PrimaryAgentItem>()
+    private lateinit var parentAdapter: ArrayAdapter<PrimaryAgentItem>
+    private var tempJwtToken: String = ""
 
     private val logListener: () -> Unit = {
         runOnUiThread { refreshUi() }
@@ -59,15 +81,15 @@ class MainActivity : AppCompatActivity() {
         val root = ScrollView(this)
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(36, 28, 36, 48)
+            setPadding(36, 28, 36, 56)
         }
         root.addView(col, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         fun heading(text: String) = TextView(this).apply {
             this.text = text
-            textSize = 16f
+            textSize = 15.5f
             setTypeface(null, Typeface.BOLD)
-            setPadding(0, 24, 0, 8)
+            setPadding(0, 26, 0, 8)
         }
 
         fun input(hint: String, value: String = "", isPassword: Boolean = false) = EditText(this).apply {
@@ -77,7 +99,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val versionBanner = TextView(this).apply {
-            text = "MyAI Extended Agent • v${BuildConfig.AGENT_VERSION} (commit ${BuildConfig.BUILD_COMMIT})\nTools: Files • Workspace • Browser • Camera • USB OTG • Shell"
+            text = "MyAI Extended Agent • v${BuildConfig.AGENT_VERSION} (commit ${BuildConfig.BUILD_COMMIT})\nThiết bị B gắn vào 1 Agent A • Files • Browser • Camera • USB OTG"
             textSize = 13f
             setTextColor(Color.parseColor("#334155"))
         }
@@ -93,48 +115,121 @@ class MainActivity : AppCompatActivity() {
             topMargin = 16
         })
 
-        // Permission helpers
-        col.addView(heading("1. Cấp quyền Android (Files, Camera, Thông báo)"))
+        // Section 1: Permissions & USB OTG check
+        col.addView(heading("1. Quyền hệ thống & Cổng USB OTG"))
         val permRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val btnPerm = Button(this).apply {
-            text = "Camera & Thông báo"
+            text = "Camera / TB"
             setOnClickListener { requestRuntimePermissions() }
         }
         val btnAllFiles = Button(this).apply {
-            text = "Quyền All Files"
+            text = "All Files"
             setOnClickListener { requestAllFilesAccess() }
+        }
+        val btnOtg = Button(this).apply {
+            text = "🔌 Quét OTG"
+            setOnClickListener { scanUsbOtg() }
         }
         permRow.addView(btnPerm, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         permRow.addView(btnAllFiles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        permRow.addView(btnOtg, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         col.addView(permRow)
 
-        // Quick Pair with hotrogiaiphapso.info
-        col.addView(heading("2. Ghép nối nhanh (tài khoản hotrogiaiphapso.info)"))
-        etUser = input("Tên đăng nhập (user hoặc admin)")
+        otgInfoView = TextView(this).apply {
+            text = "USB OTG: bấm 'Quét OTG' khi đã cắm thiết bị vào cổng USB-C/OTG."
+            textSize = 12f
+            setTextColor(Color.parseColor("#475569"))
+            setPadding(8, 8, 8, 4)
+        }
+        col.addView(otgInfoView)
+
+        // Section 2: Connect 1 Extended Agent (B) -> 1 Primary Agent (A)
+        col.addView(heading("2. Kết nối vào 1 Agent chính (Agent A)"))
+        etUser = input("Tên đăng nhập hotrogiaiphapso.info (user hoặc admin)")
         etPass = input("Mật khẩu", isPassword = true)
-        etName = input("Tên hiển thị máy Android", cfg.agentName)
         col.addView(etUser)
         col.addView(etPass)
-        col.addView(etName)
-        val btnPair = Button(this).apply {
-            text = "🔐 Ghép nối & Kết nối ngay"
-            setOnClickListener { doPair() }
-        }
-        col.addView(btnPair)
 
-        // Manual Config & Workspace
-        col.addView(heading("3. Cấu hình Workspace & Agent Key"))
-        etServer = input("WebSocket Server URL", cfg.serverUrl)
+        val btnLoadAgents = Button(this).apply {
+            text = "🔍 Đăng nhập & Tải danh sách Agent A"
+            setOnClickListener { loginAndLoadPrimaryAgents() }
+        }
+        col.addView(btnLoadAgents)
+
+        val lblPick = TextView(this).apply {
+            text = "Chọn Agent A cần gắn thiết bị Android này vào:"
+            textSize = 13f
+            setPadding(0, 14, 0, 4)
+        }
+        col.addView(lblPick)
+
+        spinnerParent = Spinner(this)
+        parentAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, primaryAgents)
+        spinnerParent.adapter = parentAdapter
+        if (cfg.parentAgentId.isNotBlank()) {
+            primaryAgents.add(
+                PrimaryAgentItem(
+                    id = cfg.parentAgentId,
+                    name = cfg.parentAgentName.ifBlank { cfg.parentAgentId },
+                    platform = "đã lưu",
+                    online = true
+                )
+            )
+            parentAdapter.notifyDataSetChanged()
+        }
+        col.addView(spinnerParent)
+
+        etName = input("Tên hiển thị điện thoại này (Thiết bị B)", cfg.agentName)
+        etWorkspace = input("Thư mục Workspace chia sẻ trên Android", cfg.workspaceDir)
+        col.addView(etName)
+        col.addView(etWorkspace)
+
+        val wsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val btnWsDef = Button(this).apply {
+            text = "MyAI-Workspace"
+            setOnClickListener {
+                etWorkspace.setText(File(Environment.getExternalStorageDirectory(), "MyAI-Workspace").absolutePath)
+            }
+        }
+        val btnWsDl = Button(this).apply {
+            text = "Download"
+            setOnClickListener {
+                etWorkspace.setText(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath)
+            }
+        }
+        val btnWsDcim = Button(this).apply {
+            text = "DCIM"
+            setOnClickListener {
+                etWorkspace.setText(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM).absolutePath)
+            }
+        }
+        wsRow.addView(btnWsDef, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
+        wsRow.addView(btnWsDl, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        wsRow.addView(btnWsDcim, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.8f))
+        col.addView(wsRow)
+
+        val btnBindConnect = Button(this).apply {
+            text = "🔗 Gắn & Kết nối vào Agent A đã chọn"
+            setOnClickListener { pairAndBindToSelectedAgentA() }
+        }
+        col.addView(btnBindConnect)
+
+        // Section 3: Manual Config
+        col.addView(heading("3. Cấu hình thủ công & Điều khiển dịch vụ"))
+        etServer = input("Server WebSocket URL", cfg.serverUrl)
         etKey = input("Agent Key (agyk_...)", cfg.agentKey, isPassword = true)
-        etWorkspace = input("Thư mục Workspace (VD: /storage/emulated/0/MyAI-Workspace)", cfg.workspaceDir)
+        etParentId = input("Agent A ID (VD: local hoặc remote:...)", cfg.parentAgentId)
         col.addView(etServer)
         col.addView(etKey)
-        col.addView(etWorkspace)
+        col.addView(etParentId)
 
         val ctlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val btnSave = Button(this).apply {
             text = "💾 Lưu & Kết nối"
             setOnClickListener {
+                val selectedParent = spinnerParent.selectedItem as? PrimaryAgentItem
+                val pid = etParentId.text.toString().trim().ifEmpty { selectedParent?.id ?: "" }
+                val pname = if (pid == selectedParent?.id) selectedParent.name else pid
                 AgentConfig.save(
                     this@MainActivity,
                     AgentSettings(
@@ -142,36 +237,44 @@ class MainActivity : AppCompatActivity() {
                         portalUrl = cfg.portalUrl,
                         agentKey = etKey.text.toString(),
                         agentName = etName.text.toString(),
-                        workspaceDir = etWorkspace.text.toString()
+                        workspaceDir = etWorkspace.text.toString(),
+                        parentAgentId = pid,
+                        parentAgentName = pname
                     )
                 )
                 startAgentService(AgentForegroundService.ACTION_RECONNECT)
-                Toast.makeText(this@MainActivity, "Đã lưu & đang kết nối...", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "Đã lưu & đang kết nối tới Agent A...", Toast.LENGTH_SHORT).show()
             }
         }
         val btnStop = Button(this).apply {
             text = "⏹ Dừng Service"
-            setOnClickListener {
-                startAgentService(AgentForegroundService.ACTION_STOP)
-            }
+            setOnClickListener { startAgentService(AgentForegroundService.ACTION_STOP) }
         }
         ctlRow.addView(btnSave, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         ctlRow.addView(btnStop, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         col.addView(ctlRow)
 
-        // Embedded WebView for Browser Tool (browser_open / browser_eval / browser_screenshot)
-        col.addView(heading("4. Extended Browser (WebView cho AGY điều khiển)"))
-        webView = WebView(this).apply {
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.cacheMode = WebSettings.LOAD_DEFAULT
-            webViewClient = WebViewClient()
-            loadUrl("https://myai.hotrogiaiphapso.info")
+        // Section 4: Embedded WebView (safe try/catch so missing WebView never crashes launch)
+        col.addView(heading("4. Extended Browser (WebView)"))
+        try {
+            val wv = WebView(this).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.cacheMode = WebSettings.LOAD_DEFAULT
+                webViewClient = WebViewClient()
+                loadUrl("https://myai.hotrogiaiphapso.info")
+            }
+            webView = wv
+            col.addView(wv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 460))
+            BrowserTool.attachWebView(wv)
+        } catch (t: Throwable) {
+            col.addView(TextView(this).apply {
+                text = "WebView không khả dụng trên máy này (${t.message}). browser_fetch vẫn hoạt động bình thường."
+                textSize = 12f
+            })
         }
-        col.addView(webView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 520))
-        BrowserTool.attachWebView(webView)
 
-        // Live Event Logs
+        // Section 5: Live Event Logs
         col.addView(heading("5. Nhật ký sự kiện (Live Logs)"))
         logsView = TextView(this).apply {
             typeface = Typeface.MONOSPACE
@@ -194,6 +297,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         AgentEventLog.removeListener(logListener)
         BrowserTool.attachWebView(null)
+        try { webView?.destroy() } catch (_: Throwable) {}
         super.onDestroy()
     }
 
@@ -220,14 +324,11 @@ class MainActivity : AppCompatActivity() {
     private fun requestAllFilesAccess() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (Environment.isExternalStorageManager()) {
-                Toast.makeText(this, "Đã có quyền truy cập toàn bộ tệp (All Files Access)!", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Đã có quyền All Files Access!", Toast.LENGTH_SHORT).show()
                 return
             }
             try {
-                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                    data = Uri.parse("package:$packageName")
-                }
-                startActivity(intent)
+                startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
             } catch (_: Throwable) {
                 startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
             }
@@ -236,58 +337,216 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun doPair() {
+    private fun scanUsbOtg() {
+        try {
+            val usbTool = UsbOtgTool(this)
+            val res = usbTool.listDevices()
+            val arr = res.optJSONArray("devices")
+            if (arr == null || arr.length() == 0) {
+                otgInfoView.text = "USB OTG: Chưa phát hiện thiết bị USB nào cắm vào cổng OTG."
+                return
+            }
+            val lines = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val d = arr.getJSONObject(i)
+                val name = d.optString("deviceName")
+                val prod = d.optString("productName").ifBlank { "${d.optString("vendorHex")}:${d.optString("productHex")}" }
+                val perm = d.optBoolean("hasPermission")
+                lines.add("• $prod ($name) — ${if (perm) "Đã cấp quyền" else "Chưa cấp quyền"}")
+                if (!perm) {
+                    try { usbTool.requestPermission(name) } catch (_: Throwable) {}
+                }
+            }
+            otgInfoView.text = "USB OTG (${arr.length()} thiết bị):\n" + lines.joinToString("\n")
+        } catch (t: Throwable) {
+            otgInfoView.text = "Lỗi USB OTG: ${t.message}"
+        }
+    }
+
+    private fun portalBaseUrl(): String {
+        val wsUrl = etServer.text.toString().trim().ifEmpty { AgentConfig.DEFAULT_WS_URL }
+        return wsUrl.replace("wss://", "https://").replace("ws://", "http://").substringBefore("/agent/ws")
+    }
+
+    private fun loginAndLoadPrimaryAgents() {
         val username = etUser.text.toString().trim()
         val password = etPass.text.toString()
-        val name = etName.text.toString().trim().ifEmpty { "Android Extended" }
-        val wsUrl = etServer.text.toString().trim().ifEmpty { AgentConfig.DEFAULT_WS_URL }
-        val portalBase = wsUrl.replace("wss://", "https://").replace("ws://", "http://").substringBefore("/agent/ws")
-
+        val base = portalBaseUrl()
         if (username.isEmpty() || password.isEmpty()) {
             Toast.makeText(this, "Vui lòng nhập tên đăng nhập và mật khẩu.", Toast.LENGTH_SHORT).show()
             return
         }
-        AgentEventLog.log("info", "pair", "Đang ghép nối $username tới $portalBase...")
+        AgentEventLog.log("info", "login", "Đang đăng nhập $username để tải danh sách Agent A...")
         io.execute {
             try {
-                val body = JSONObject()
+                val loginBody = JSONObject()
                     .put("username", username)
                     .put("password", password)
-                    .put("name", name)
                     .toString()
                     .toRequestBody("application/json; charset=utf-8".toMediaType())
-                val req = Request.Builder().url("$portalBase/api/agent-keys/pair").post(body).build()
-                http.newCall(req).execute().use { resp ->
+                val loginReq = Request.Builder().url("$base/api/auth/login").post(loginBody).build()
+                val token: String = http.newCall(loginReq).execute().use { resp ->
                     val txt = resp.body?.string().orEmpty()
-                    val json = try { JSONObject(txt) } catch (_: Throwable) { JSONObject() }
-                    if (!resp.isSuccessful || json.optString("plainKey").isBlank()) {
-                        throw IllegalStateException(json.optString("error").ifBlank { "HTTP ${resp.code}" })
+                    val j = try { JSONObject(txt) } catch (_: Throwable) { JSONObject() }
+                    if (!resp.isSuccessful || j.optString("token").isBlank()) {
+                        throw IllegalStateException(j.optString("error").ifBlank { "Đăng nhập thất bại (HTTP ${resp.code})" })
                     }
-                    val plainKey = json.getString("plainKey")
-                    val returnedWs = json.optString("wsUrl").ifBlank { wsUrl }
-                    AgentConfig.save(
-                        this,
-                        AgentSettings(
-                            serverUrl = returnedWs,
-                            portalUrl = portalBase,
-                            agentKey = plainKey,
-                            agentName = name,
-                            workspaceDir = etWorkspace.text.toString()
-                        )
-                    )
-                    AgentEventLog.log("info", "paired", "Ghép nối thành công cho $username!")
-                    runOnUiThread {
-                        etPass.setText("")
-                        etKey.setText(plainKey)
-                        etServer.setText(returnedWs)
-                        startAgentService(AgentForegroundService.ACTION_RECONNECT)
-                        Toast.makeText(this, "Ghép nối thành công! Đang kết nối Server...", Toast.LENGTH_LONG).show()
+                    j.getString("token")
+                }
+
+                val listReq = Request.Builder()
+                    .url("$base/api/agents")
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+                val found = mutableListOf<PrimaryAgentItem>()
+                http.newCall(listReq).execute().use { resp ->
+                    val txt = resp.body?.string().orEmpty()
+                    val j = try { JSONObject(txt) } catch (_: Throwable) { JSONObject() }
+                    if (!resp.isSuccessful) throw IllegalStateException(j.optString("error").ifBlank { "Không tải được danh sách Agent (HTTP ${resp.code})" })
+                    val arr = j.optJSONArray("agents")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val a = arr.getJSONObject(i)
+                            if (a.optString("agentType", "primary") == "extended") continue
+                            found.add(
+                                PrimaryAgentItem(
+                                    id = a.optString("id"),
+                                    name = a.optString("name", a.optString("id")),
+                                    platform = a.optString("platform", "pc"),
+                                    online = a.optBoolean("online", false)
+                                )
+                            )
+                        }
+                    }
+                }
+
+                tempJwtToken = token
+                AgentEventLog.log("info", "agents_loaded", "Đã tải ${found.size} Agent A của tài khoản $username")
+                runOnUiThread {
+                    primaryAgents.clear()
+                    primaryAgents.addAll(found)
+                    parentAdapter.notifyDataSetChanged()
+                    if (found.isNotEmpty()) {
+                        etParentId.setText(found[0].id)
+                        Toast.makeText(this, "Đã tải ${found.size} Agent A! Hãy chọn Agent A và bấm Gắn & Kết nối.", Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(this, "Tài khoản chưa có Primary Agent A nào. Hãy ghép nối PC Agent A trước.", Toast.LENGTH_LONG).show()
                     }
                 }
             } catch (t: Throwable) {
-                AgentEventLog.log("error", "pair_failed", t.message ?: "Ghép nối thất bại")
+                AgentEventLog.log("error", "login_err", t.message ?: "Lỗi tải danh sách Agent")
                 runOnUiThread {
-                    Toast.makeText(this, "Ghép nối thất bại: ${t.message}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Lỗi: ${t.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun pairAndBindToSelectedAgentA() {
+        val selected = spinnerParent.selectedItem as? PrimaryAgentItem
+        val parentId = (selected?.id ?: etParentId.text.toString().trim())
+        val parentName = selected?.name ?: parentId
+        val devName = etName.text.toString().trim().ifEmpty { "Android Extended" }
+        val base = portalBaseUrl()
+        val wsFallback = etServer.text.toString().trim().ifEmpty { AgentConfig.DEFAULT_WS_URL }
+
+        if (parentId.isBlank()) {
+            Toast.makeText(this, "Hãy bấm 'Đăng nhập & Tải danh sách Agent A' để chọn Agent A trước!", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        io.execute {
+            try {
+                val plainKey: String
+                val returnedWs: String
+                val jwt = tempJwtToken
+
+                if (jwt.isNotBlank()) {
+                    val body = JSONObject()
+                        .put("name", devName)
+                        .put("agentType", "extended")
+                        .put("parentAgentId", parentId)
+                        .toString()
+                        .toRequestBody("application/json; charset=utf-8".toMediaType())
+                    val req = Request.Builder()
+                        .url("$base/api/agent-keys")
+                        .header("Authorization", "Bearer $jwt")
+                        .post(body)
+                        .build()
+                    val pairRes = http.newCall(req).execute().use { resp ->
+                        val txt = resp.body?.string().orEmpty()
+                        val j = try { JSONObject(txt) } catch (_: Throwable) { JSONObject() }
+                        if (!resp.isSuccessful || j.optString("plainKey").isBlank()) {
+                            throw IllegalStateException(j.optString("error").ifBlank { "Tạo Agent Key thất bại (HTTP ${resp.code})" })
+                        }
+                        j
+                    }
+                    plainKey = pairRes.getString("plainKey")
+                    returnedWs = pairRes.optString("wsUrl").ifBlank { wsFallback }
+                    // Revoke temporary JWT right away
+                    try {
+                        http.newCall(
+                            Request.Builder()
+                                .url("$base/api/auth/logout")
+                                .header("Authorization", "Bearer $jwt")
+                                .post("{}".toRequestBody("application/json".toMediaType()))
+                                .build()
+                        ).execute().close()
+                    } catch (_: Throwable) {}
+                    tempJwtToken = ""
+                } else {
+                    val username = etUser.text.toString().trim()
+                    val password = etPass.text.toString()
+                    if (username.isEmpty() || password.isEmpty()) {
+                        throw IllegalStateException("Vui lòng nhập tài khoản & mật khẩu để ghép nối.")
+                    }
+                    val body = JSONObject()
+                        .put("username", username)
+                        .put("password", password)
+                        .put("name", devName)
+                        .put("agentType", "extended")
+                        .put("parentAgentId", parentId)
+                        .toString()
+                        .toRequestBody("application/json; charset=utf-8".toMediaType())
+                    val req = Request.Builder().url("$base/api/agent-keys/pair").post(body).build()
+                    val pairRes = http.newCall(req).execute().use { resp ->
+                        val txt = resp.body?.string().orEmpty()
+                        val j = try { JSONObject(txt) } catch (_: Throwable) { JSONObject() }
+                        if (!resp.isSuccessful || j.optString("plainKey").isBlank()) {
+                            throw IllegalStateException(j.optString("error").ifBlank { "Ghép nối thất bại (HTTP ${resp.code})" })
+                        }
+                        j
+                    }
+                    plainKey = pairRes.getString("plainKey")
+                    returnedWs = pairRes.optString("wsUrl").ifBlank { wsFallback }
+                }
+
+                AgentConfig.save(
+                    this,
+                    AgentSettings(
+                        serverUrl = returnedWs,
+                        portalUrl = base,
+                        agentKey = plainKey,
+                        agentName = devName,
+                        workspaceDir = etWorkspace.text.toString(),
+                        parentAgentId = parentId,
+                        parentAgentName = parentName
+                    )
+                )
+                AgentEventLog.log("info", "bound", "Đã gắn thiết bị B ($devName) vào Agent A ($parentName)")
+                runOnUiThread {
+                    etPass.setText("")
+                    etKey.setText(plainKey)
+                    etServer.setText(returnedWs)
+                    etParentId.setText(parentId)
+                    startAgentService(AgentForegroundService.ACTION_RECONNECT)
+                    Toast.makeText(this, "Đã gắn vào Agent A: $parentName!", Toast.LENGTH_LONG).show()
+                }
+            } catch (t: Throwable) {
+                AgentEventLog.log("error", "bind_err", t.message ?: "Lỗi gắn vào Agent A")
+                runOnUiThread {
+                    Toast.makeText(this, "Lỗi: ${t.message}", Toast.LENGTH_LONG).show()
                 }
             }
         }

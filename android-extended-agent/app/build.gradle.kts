@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val buildVersion: String = (System.getenv("BUILD_VERSION") ?: "1.4.0").removePrefix("v")
+val buildVersion: String = (System.getenv("BUILD_VERSION") ?: "1.4.1").removePrefix("v")
 val buildCommit: String = (System.getenv("BUILD_COMMIT") ?: System.getenv("GITHUB_SHA") ?: "dev").take(7)
 
 android {
@@ -14,7 +14,7 @@ android {
         applicationId = "info.hotrogiaiphapso.myai.extended"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10400
+        versionCode = 10401
         versionName = "$buildVersion-$buildCommit"
 
         buildConfigField("String", "AGENT_VERSION", "\"$buildVersion\"")

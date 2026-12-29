@@ -10,7 +10,9 @@ data class AgentSettings(
     val portalUrl: String,
     val agentKey: String,
     val agentName: String,
-    val workspaceDir: String
+    val workspaceDir: String,
+    val parentAgentId: String = "",
+    val parentAgentName: String = ""
 )
 
 object AgentConfig {
@@ -20,6 +22,8 @@ object AgentConfig {
     private const val KEY_AGENT_KEY = "agent_key"
     private const val KEY_NAME = "agent_name"
     private const val KEY_WORKSPACE = "workspace_dir"
+    private const val KEY_PARENT_ID = "parent_agent_id"
+    private const val KEY_PARENT_NAME = "parent_agent_name"
 
     const val DEFAULT_WS_URL = "wss://myai.hotrogiaiphapso.info/agent/ws"
     const val DEFAULT_PORTAL_URL = "https://myai.hotrogiaiphapso.info"
@@ -43,7 +47,9 @@ object AgentConfig {
             portalUrl = p.getString(KEY_PORTAL, DEFAULT_PORTAL_URL) ?: DEFAULT_PORTAL_URL,
             agentKey = p.getString(KEY_AGENT_KEY, "") ?: "",
             agentName = p.getString(KEY_NAME, defaultName) ?: defaultName,
-            workspaceDir = ws
+            workspaceDir = ws,
+            parentAgentId = p.getString(KEY_PARENT_ID, "") ?: "",
+            parentAgentName = p.getString(KEY_PARENT_NAME, "") ?: ""
         )
     }
 
@@ -58,6 +64,8 @@ object AgentConfig {
             .putString(KEY_AGENT_KEY, settings.agentKey.trim())
             .putString(KEY_NAME, settings.agentName.trim())
             .putString(KEY_WORKSPACE, settings.workspaceDir.trim().ifEmpty { defaultWorkspaceDir(context) })
+            .putString(KEY_PARENT_ID, settings.parentAgentId.trim())
+            .putString(KEY_PARENT_NAME, settings.parentAgentName.trim())
             .apply()
     }
 }

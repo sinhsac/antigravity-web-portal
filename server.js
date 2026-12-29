@@ -118,7 +118,7 @@ function resolveTargetAgent(req, res) {
 // Public Health & Auth Proxy (hotrogiaiphapso.info JWT API)
 // ============================================================
 
-const PORTAL_VERSION = '1.4.0';
+const PORTAL_VERSION = '1.4.1';
 
 app.get('/api/health', (_req, res) => {
   res.json({
@@ -235,6 +235,7 @@ app.get('/api/agents', auth.requireAuth, (req, res) => {
   const agents = [];
 
   if (isAdmin) {
+    const localExt = agentHub.getExtendedAgentForParent('local', req.user);
     agents.push({
       id: 'local',
       keyId: null,
@@ -247,6 +248,8 @@ app.get('/api/agents', auth.requireAuth, (req, res) => {
       defaultCwd: config.defaultCwd,
       ownerUsername: req.user.username,
       agentType: 'primary',
+      parentAgentId: '',
+      attachedExtended: agentHub.summarizeAttachedExtended(localExt),
       capabilities: ['agy', 'files', 'shell', 'pty', 'preview'],
       agentVersion: PORTAL_VERSION,
       online: true,
@@ -534,10 +537,14 @@ app.get('/api/agent-keys', auth.requireAuth, (req, res) => {
 
 app.post('/api/agent-keys', auth.requireAuth, (req, res) => {
   const name = String(req.body?.name || '').trim();
+  const agentType = String(req.body?.agentType || '').trim().toLowerCase() === 'extended' ? 'extended' : 'primary';
+  const parentAgentId = agentType === 'extended' ? String(req.body?.parentAgentId || '').trim() : '';
   const { key, plainKey } = agentKeyStore.createKey({
-    name: name || 'PC Agent',
+    name: name || (agentType === 'extended' ? 'Extended Agent' : 'PC Agent'),
     user: req.user,
     authToken: req.authToken,
+    agentType,
+    parentAgentId,
   });
 
   agentHub.recordEvent({
@@ -574,11 +581,13 @@ app.delete('/api/agent-keys/:id', auth.requireAuth, (req, res) => {
   res.json({ revoked: true, disconnected, key: result.key });
 });
 
-// Direct pairing endpoint for PC Agent Clients using hotrogiaiphapso.info credentials
+// Direct pairing endpoint for PC & Extended Agent Clients using hotrogiaiphapso.info credentials
 app.post('/api/agent-keys/pair', loginLimiter, async (req, res) => {
   const username = String(req.body?.username || '').trim();
   const password = String(req.body?.password || '');
-  const name = String(req.body?.name || '').trim() || 'PC Agent';
+  const agentType = String(req.body?.agentType || '').trim().toLowerCase() === 'extended' ? 'extended' : 'primary';
+  const parentAgentId = agentType === 'extended' ? String(req.body?.parentAgentId || '').trim() : '';
+  const name = String(req.body?.name || '').trim() || (agentType === 'extended' ? 'Extended Agent' : 'PC Agent');
 
   if (!username || !password) {
     return res.status(400).json({ error: 'Vui lòng nhập username và password của hotrogiaiphapso.info.' });
@@ -598,7 +607,7 @@ app.post('/api/agent-keys/pair', loginLimiter, async (req, res) => {
     const tempToken = upstream.data.token;
     const check = await auth.verifyToken(tempToken, { bypassCache: true });
 
-    // Always revoke temporary login JWT immediately after pairing so PC only keeps its scoped Agent Key
+    // Always revoke temporary login JWT immediately after pairing so device only keeps its scoped Agent Key
     auth.invalidateTokenCache(tempToken);
     auth.callAuthApi('/logout', { method: 'POST', token: tempToken }).catch(() => {});
 
@@ -609,6 +618,8 @@ app.post('/api/agent-keys/pair', loginLimiter, async (req, res) => {
     const { key, plainKey } = agentKeyStore.createKey({
       name,
       user: check.user,
+      agentType,
+      parentAgentId,
     });
 
     agentHub.recordEvent({
@@ -616,7 +627,7 @@ app.post('/api/agent-keys/pair', loginLimiter, async (req, res) => {
       ownerUserId: String(check.user.id || check.user.username),
       ownerUsername: check.user.username,
       action: 'agent_paired',
-      message: `PC Agent "${key.name}" ghép nối trực tiếp qua hotrogiaiphapso.info (${check.user.username})`,
+      message: `${agentType === 'extended' ? 'Extended Agent' : 'PC Agent'} "${key.name}" ghép nối trực tiếp${parentAgentId ? ` → gắn vào ${parentAgentId}` : ''} (${check.user.username})`,
     });
 
     const proto = req.headers['x-forwarded-proto'] === 'https' || req.secure ? 'wss' : 'ws';
@@ -1109,6 +1120,7 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
     disableSlashCommands,
     extendedAgentId,
     extendedCwd,
+    disableExtended,
   } = req.body || {};
 
   if (!prompt || !String(prompt).trim()) {
@@ -1117,14 +1129,24 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
 
   let effectivePrompt = String(prompt);
   let bridge = null;
-  if (extendedAgentId && String(extendedAgentId).trim()) {
-    const extId = String(extendedAgentId).trim();
-    const extAgent = agentHub.getAgentForUser(extId, req.user);
-    if (!extAgent) {
-      return res.status(503).json({
-        error: 'Extended Agent đã liên kết hiện đang offline hoặc không thuộc tài khoản của bạn.',
-      });
+  let extAgent = null;
+
+  if (!disableExtended) {
+    if (extendedAgentId && String(extendedAgentId).trim()) {
+      const extId = String(extendedAgentId).trim();
+      extAgent = agentHub.getAgentForUser(extId, req.user);
+      if (!extAgent) {
+        return res.status(503).json({
+          error: 'Extended Agent đã liên kết hiện đang offline hoặc không thuộc tài khoản của bạn.',
+        });
+      }
+    } else {
+      // Auto-attach 1-to-1 Extended Agent B bound to this Primary Agent A!
+      extAgent = agentHub.getExtendedAgentForParent(target.id, req.user);
     }
+  }
+
+  if (extAgent) {
     const proto = req.headers['x-forwarded-proto'] === 'https' || req.secure ? 'https' : 'http';
     const host = req.headers.host || 'myai.hotrogiaiphapso.info';
     bridge = bridgeService.createBridgeSession({

@@ -188,6 +188,7 @@ class AgentForegroundService : Service() {
                     .put("type", "hello")
                     .put("agentKey", cfg.agentKey)
                     .put("agentType", "extended")
+                    .put("parentAgentId", cfg.parentAgentId)
                     .put("capabilities", caps)
                     .put("name", cfg.agentName)
                     .put("hostname", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
@@ -208,9 +209,10 @@ class AgentForegroundService : Service() {
                     when (msg.optString("type")) {
                         "hello_ack" -> {
                             val aid = msg.optString("agentId")
-                            AgentEventLog.updateStatus("online", "Online ($aid)", aid)
-                            AgentEventLog.log("info", "connected", "Đã kết nối Server (v${BuildConfig.AGENT_VERSION}-${BuildConfig.BUILD_COMMIT})")
-                            updateNotification("Online • ${cfg.agentName}")
+                            val targetLabel = cfg.parentAgentName.ifBlank { cfg.parentAgentId.ifBlank { "Server" } }
+                            AgentEventLog.updateStatus("online", "Online • Gắn vào Agent A: $targetLabel", aid)
+                            AgentEventLog.log("info", "connected", "Đã kết nối & gắn vào Agent A ($targetLabel) [v${BuildConfig.AGENT_VERSION}-${BuildConfig.BUILD_COMMIT}]")
+                            updateNotification("Online • Gắn vào $targetLabel")
                         }
                         "auth_error" -> {
                             val err = msg.optString("error", "Agent Key không hợp lệ")

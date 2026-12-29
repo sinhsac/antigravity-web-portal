@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const FRONTEND_VERSION = '1.4.0';
+  const FRONTEND_VERSION = '1.4.1';
   const STORAGE_TOKEN_KEY = 'myai_jwt_token';
   const STORAGE_PREFS_KEY = 'myai_ui_prefs';
   const STORAGE_LAST_CONV_KEY = 'myai_last_conv_id';
@@ -477,13 +477,25 @@
   }
 
   function renderExtendedBridgeUi() {
+    const primaryObj = state.agents.find((a) => a.id === state.currentAgentId);
+    const boundExt = primaryObj?.attachedExtended || null;
+
+    // Auto-select 1-to-1 bound Extended Agent B when current Agent A has one attached
+    if (boundExt && !state.extendedAgentId) {
+      state.extendedAgentId = boundExt.id;
+      if (!state.extendedCwd && boundExt.defaultCwd) {
+        state.extendedCwd = boundExt.defaultCwd;
+      }
+    }
+
     const extList = state.agents.filter((a) => a.agentType === 'extended' || (!a.isLocal && a.id !== state.currentAgentId));
     if (els.selectExtAgent) {
       const opts = ['<option value="">🔗 B: Không liên kết</option>'];
       for (const a of extList) {
         const dot = a.online ? '🟢' : '⚪';
         const ico = platformIcon(a.platform, a.isLocal, a.agentType);
-        const tag = a.agentType === 'extended' ? 'Extended' : 'PC B';
+        const isBoundHere = boundExt && boundExt.id === a.id;
+        const tag = isBoundHere ? 'Đã gắn vào A' : a.agentType === 'extended' ? 'Extended' : 'PC B';
         opts.push(
           `<option value="${escapeHtml(a.id)}" ${!a.online ? 'disabled' : ''}>${dot} ${ico} ${escapeHtml(a.name)} (${tag})${a.online ? '' : ' offline'}</option>`
         );
@@ -502,8 +514,9 @@
       if (activeExt) {
         els.extBridgeBar.classList.remove('hidden');
         const caps = (activeExt.capabilities || []).join(', ');
+        const boundNote = boundExt && boundExt.id === activeExt.id ? ' (1-1)' : '';
         if (els.extBridgeLabel) {
-          els.extBridgeLabel.textContent = `🔗 B: ${platformIcon(activeExt.platform, false, activeExt.agentType)} ${activeExt.name}${caps ? ` (${caps})` : ''}`;
+          els.extBridgeLabel.textContent = `🔗 B${boundNote}: ${platformIcon(activeExt.platform, false, activeExt.agentType)} ${activeExt.name}${caps ? ` (${caps})` : ''}`;
         }
         if (els.inputExtCwd && !els.inputExtCwd.value) {
           els.inputExtCwd.value = state.extendedCwd || activeExt.defaultCwd || '';
@@ -2687,6 +2700,7 @@
         cwd: els.selectCwd.value,
         extendedAgentId: state.extendedAgentId || '',
         extendedCwd: (els.inputExtCwd?.value || state.extendedCwd || '').trim(),
+        disableExtended: !state.extendedAgentId,
       },
       {
         prompt,

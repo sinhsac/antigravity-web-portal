@@ -121,6 +121,7 @@ def default_config() -> Dict[str, Any]:
         "portal_url": "https://myai.hotrogiaiphapso.info",
         "agent_key": "",
         "agent_name": f"{socket.gethostname()} (Extended)",
+        "parent_agent_id": "",
         "workspace_dir": str(Path.home()),
         "ui_port": 43125,
     }
@@ -156,11 +157,17 @@ def mask_key(k: str) -> str:
     return f"{s[:9]}...{s[-4:]}"
 
 
-def pair_with_portal(portal_url: str, username: str, password: str, name: str) -> Dict[str, Any]:
+def pair_with_portal(portal_url: str, username: str, password: str, name: str, parent_agent_id: str = "") -> Dict[str, Any]:
     base = str(portal_url or "https://myai.hotrogiaiphapso.info").rstrip("/")
     req = urllib.request.Request(
         f"{base}/api/agent-keys/pair",
-        data=json.dumps({"username": username.strip(), "password": password, "name": name.strip() or f"{socket.gethostname()} (Extended)"}).encode("utf-8"),
+        data=json.dumps({
+            "username": username.strip(),
+            "password": password,
+            "name": name.strip() or f"{socket.gethostname()} (Extended)",
+            "agentType": "extended",
+            "parentAgentId": parent_agent_id.strip(),
+        }).encode("utf-8"),
         headers={"Content-Type": "application/json", "Accept": "application/json"},
         method="POST",
     )
@@ -659,6 +666,7 @@ class ExtendedWsClient:
                         "type": "hello",
                         "agentKey": key,
                         "agentType": "extended",
+                        "parentAgentId": str(cfg.get("parent_agent_id") or "").strip(),
                         "capabilities": self.runtime.capabilities(),
                         "name": cfg.get("agent_name") or f"{socket.gethostname()} (Extended)",
                         "hostname": socket.gethostname(),
@@ -737,12 +745,13 @@ pre{background:#0f172a;color:#e2e8f0;padding:10px;border-radius:10px;max-height:
   <span id="pill" class="pill">Đang kiểm tra...</span>
 </div>
 <div class="grid">
-  <div class="card"><h3 style="margin-top:0;">🔐 Ghép nối bằng tài khoản hotrogiaiphapso.info</h3>
+  <div class="card"><h3 style="margin-top:0;">🔐 Ghép nối &amp; gắn vào 1 Agent A</h3>
     <form id="pf">
-      <label class="field">Tên đăng nhập<input id="pu" required placeholder="Tên đăng nhập"/></label>
+      <label class="field">Tên đăng nhập (hotrogiaiphapso.info)<input id="pu" required placeholder="Tên đăng nhập"/></label>
       <label class="field">Mật khẩu<input id="pp" type="password" required/></label>
+      <label class="field">Agent A ID muốn gắn vào (VD: local hoặc remote:...)<input id="ppid" placeholder="VD: local hoặc remote:..."/></label>
       <label class="field">Tên thiết bị B<input id="pn"/></label>
-      <button class="btn" type="submit">Ghép nối &amp; Kết nối</button>
+      <button class="btn" type="submit">Ghép nối &amp; Gắn vào Agent A</button>
       <div id="pm" style="margin-top:8px;font-size:12.5px;"></div>
     </form>
   </div>
@@ -750,6 +759,7 @@ pre{background:#0f172a;color:#e2e8f0;padding:10px;border-radius:10px;max-height:
     <form id="cf">
       <label class="field">Server WebSocket URL<input id="cs"/></label>
       <label class="field"><span id="ckl">Agent Key</span><input id="ck" type="password" placeholder="Để trống nếu giữ key cũ"/></label>
+      <label class="field">Agent A ID đang gắn vào<input id="cpid" placeholder="local hoặc remote:..."/></label>
       <label class="field">Tên thiết bị B<input id="cn"/></label>
       <label class="field">Thư mục Workspace chia sẻ cho AGY<input id="cw"/></label>
       <button class="btn" type="submit">Lưu &amp; Kết nối lại</button>
@@ -763,14 +773,14 @@ const T="__TOKEN__"; let loaded=false;
 const f=(u,o={})=>fetch(u,{...o,headers:{'X-Local-Token':T,...(o.headers||{})}});
 async function ref(){
   const r=await f('/api/status'); if(!r.ok)return; const d=await r.json();
-  document.getElementById('sub').textContent=`v${d.version} (${d.commit}) • Tools: ${d.capabilities.join(', ')}`;
+  document.getElementById('sub').textContent=`v${d.version} (${d.commit}) • Gắn vào Agent A: ${d.config.parent_agent_id||'chưa chọn'} • Tools: ${d.capabilities.join(', ')}`;
   const p=document.getElementById('pill'); p.className='pill st-'+d.status; p.textContent='● '+d.statusDetail;
   document.getElementById('ckl').textContent=d.config.has_key?`Agent Key (đã lưu: ${d.config.key_masked})`:'Agent Key (chưa cấu hình)';
-  if(!loaded){loaded=true; document.getElementById('cs').value=d.config.server_url||''; document.getElementById('cn').value=d.config.agent_name||''; document.getElementById('pn').value=d.config.agent_name||''; document.getElementById('cw').value=d.config.workspace_dir||'';}
+  if(!loaded){loaded=true; document.getElementById('cs').value=d.config.server_url||''; document.getElementById('cn').value=d.config.agent_name||''; document.getElementById('pn').value=d.config.agent_name||''; document.getElementById('cw').value=d.config.workspace_dir||''; document.getElementById('cpid').value=d.config.parent_agent_id||''; document.getElementById('ppid').value=d.config.parent_agent_id||'';}
   document.getElementById('logs').textContent=(d.events||[]).map(e=>`[${e.ts}] [${e.level}] ${e.action}: ${e.message}`).join('\\n')||'Chưa có log.';
 }
-document.getElementById('pf').onsubmit=async e=>{e.preventDefault(); const r=await f('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:pu.value,password:pp.value,name:pn.value})}); const d=await r.json(); pm.textContent=r.ok?'Ghép nối thành công!':(d.error||'Lỗi'); if(r.ok){pp.value='';loaded=false;} setTimeout(ref,500);};
-document.getElementById('cf').onsubmit=async e=>{e.preventDefault(); const body={server_url:cs.value,agent_name:cn.value,workspace_dir:cw.value}; if(ck.value.trim()) body.agent_key=ck.value.trim(); const r=await f('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); const d=await r.json(); cm.textContent=r.ok?'Đã lưu & kết nối lại!':(d.error||'Lỗi'); if(r.ok) ck.value=''; setTimeout(ref,500);};
+document.getElementById('pf').onsubmit=async e=>{e.preventDefault(); const r=await f('/api/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:pu.value,password:pp.value,name:pn.value,parent_agent_id:ppid.value})}); const d=await r.json(); pm.textContent=r.ok?'Ghép nối & gắn vào Agent A thành công!':(d.error||'Lỗi'); if(r.ok){pp.value='';loaded=false;} setTimeout(ref,500);};
+document.getElementById('cf').onsubmit=async e=>{e.preventDefault(); const body={server_url:cs.value,agent_name:cn.value,workspace_dir:cw.value,parent_agent_id:cpid.value}; if(ck.value.trim()) body.agent_key=ck.value.trim(); const r=await f('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}); const d=await r.json(); cm.textContent=r.ok?'Đã lưu & kết nối lại!':(d.error||'Lỗi'); if(r.ok) ck.value=''; setTimeout(ref,500);};
 ref(); setInterval(ref,2500);
 </script></body></html>"""
 
@@ -833,7 +843,7 @@ def start_ui(runtime: ExtendedRuntime, client: ExtendedWsClient, events: EventBu
             length = int(self.headers.get("Content-Length", "0") or "0")
             body = json.loads(self.rfile.read(min(length, 256 * 1024)).decode("utf-8") or "{}")
             if self.path == "/api/config":
-                for k in ("server_url", "agent_name", "workspace_dir"):
+                for k in ("server_url", "agent_name", "workspace_dir", "parent_agent_id"):
                     if isinstance(body.get(k), str):
                         runtime.config[k] = body[k].strip()
                 if isinstance(body.get("agent_key"), str) and body["agent_key"].strip():
@@ -844,12 +854,15 @@ def start_ui(runtime: ExtendedRuntime, client: ExtendedWsClient, events: EventBu
                 return
             if self.path == "/api/pair":
                 try:
-                    res = pair_with_portal(runtime.config.get("portal_url") or "https://myai.hotrogiaiphapso.info", body.get("username", ""), body.get("password", ""), body.get("name", ""))
+                    pid = str(body.get("parent_agent_id") or "").strip()
+                    res = pair_with_portal(runtime.config.get("portal_url") or "https://myai.hotrogiaiphapso.info", body.get("username", ""), body.get("password", ""), body.get("name", ""), parent_agent_id=pid)
                     runtime.config["agent_key"] = res["plainKey"]
                     if res.get("wsUrl"):
                         runtime.config["server_url"] = res["wsUrl"]
                     if body.get("name"):
                         runtime.config["agent_name"] = body["name"].strip()
+                    if pid:
+                        runtime.config["parent_agent_id"] = pid
                     save_config(runtime.config)
                     client.request_reconnect()
                     self._json({"ok": True})
@@ -870,6 +883,7 @@ def main() -> int:
     ap.add_argument("--server", help="WebSocket URL (e.g. wss://myai.hotrogiaiphapso.info/agent/ws)")
     ap.add_argument("--key", help="Agent Key (agyk_...)")
     ap.add_argument("--name", help="Display name for Device B")
+    ap.add_argument("--parent-agent", help="Primary Agent A ID to attach to (e.g. local or remote:...)")
     ap.add_argument("--workspace", help="Workspace directory path on Device B")
     ap.add_argument("--ui-port", type=int, help="Local UI port (default 43125)")
     ap.add_argument("--headless", action="store_true", help="Do not auto-open browser UI")
@@ -890,6 +904,9 @@ def main() -> int:
         changed = True
     if args.name:
         cfg["agent_name"] = args.name.strip()
+        changed = True
+    if args.parent_agent:
+        cfg["parent_agent_id"] = args.parent_agent.strip()
         changed = True
     if args.workspace:
         cfg["workspace_dir"] = args.workspace.strip()

@@ -46,6 +46,8 @@ function sanitizeKeyForClient(rec) {
     ownerUserId: rec.ownerUserId,
     ownerUsername: rec.ownerUsername,
     ownerRole: rec.ownerRole,
+    agentType: rec.agentType || 'primary',
+    parentAgentId: rec.parentAgentId || '',
     createdAt: rec.createdAt,
     lastUsedAt: rec.lastUsedAt || null,
     lastAgentInfo: rec.lastAgentInfo || null,
@@ -74,11 +76,12 @@ async function syncKeyMetadataToCloud(authToken, rec) {
   }
 }
 
-function createKey({ name, user, authToken = null }) {
-  const cleanName = String(name || '').trim().slice(0, 80) || 'My PC Agent';
+function createKey({ name, user, authToken = null, agentType = 'primary', parentAgentId = '' }) {
+  const cleanName = String(name || '').trim().slice(0, 80) || (agentType === 'extended' ? 'Extended Agent' : 'My PC Agent');
   const randomHex = crypto.randomBytes(24).toString('hex');
   const plainKey = `agyk_${randomHex}`;
   const id = crypto.randomUUID();
+  const cleanType = String(agentType || '').trim().toLowerCase() === 'extended' ? 'extended' : 'primary';
   const rec = {
     id,
     name: cleanName,
@@ -87,6 +90,8 @@ function createKey({ name, user, authToken = null }) {
     ownerUserId: String(user.id || user.sub || user.username),
     ownerUsername: String(user.username || 'unknown'),
     ownerRole: String(user.role || 'user').toLowerCase(),
+    agentType: cleanType,
+    parentAgentId: String(parentAgentId || '').trim().slice(0, 120),
     createdAt: new Date().toISOString(),
     lastUsedAt: null,
     lastAgentInfo: null,
@@ -135,6 +140,8 @@ function updateKeyAgentInfo(keyId, agentInfo) {
   const rec = store.keys.find((k) => k.id === keyId);
   if (!rec) return;
   rec.lastUsedAt = new Date().toISOString();
+  if (agentInfo.agentType) rec.agentType = agentInfo.agentType;
+  if (agentInfo.parentAgentId !== undefined) rec.parentAgentId = String(agentInfo.parentAgentId || '').trim();
   rec.lastAgentInfo = {
     agentId: agentInfo.agentId,
     name: agentInfo.name,
@@ -145,6 +152,7 @@ function updateKeyAgentInfo(keyId, agentInfo) {
     defaultCwd: agentInfo.defaultCwd,
     agentVersion: agentInfo.agentVersion || '',
     agentType: agentInfo.agentType || 'primary',
+    parentAgentId: agentInfo.parentAgentId || '',
     capabilities: Array.isArray(agentInfo.capabilities) ? agentInfo.capabilities : [],
     buildCommit: agentInfo.buildCommit || '',
   };

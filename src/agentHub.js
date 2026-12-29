@@ -193,6 +193,38 @@ function getAgentForUser(agentId, user) {
   return agent;
 }
 
+function getExtendedAgentForParent(parentAgentId, user) {
+  const pid = String(parentAgentId || '').trim();
+  if (!pid || !user) return null;
+  let best = null;
+  for (const agent of connectedAgents.values()) {
+    if (agent.agentType !== 'extended') continue;
+    if (agent.parentAgentId !== pid) continue;
+    if (!canUserAccessAgent(agent, user)) continue;
+    if (!best || String(agent.connectedAt || '') > String(best.connectedAt || '')) {
+      best = agent;
+    }
+  }
+  return best;
+}
+
+function summarizeAttachedExtended(extAgent) {
+  if (!extAgent) return null;
+  return {
+    id: extAgent.agentId,
+    keyId: extAgent.keyId,
+    name: extAgent.name,
+    hostname: extAgent.hostname,
+    platform: extAgent.platform,
+    defaultCwd: extAgent.defaultCwd,
+    agentVersion: extAgent.agentVersion || '',
+    buildCommit: extAgent.buildCommit || '',
+    capabilities: Array.isArray(extAgent.capabilities) ? extAgent.capabilities : [],
+    online: true,
+    metrics: extAgent.metrics || null,
+  };
+}
+
 function listAgentsForUser(user) {
   const keys = agentKeyStore.listKeysForUser(user);
   const result = [];
@@ -201,6 +233,7 @@ function listAgentsForUser(user) {
   for (const agent of connectedAgents.values()) {
     if (!canUserAccessAgent(agent, user)) continue;
     seenKeyIds.add(agent.keyId);
+    const attachedExt = agent.agentType !== 'extended' ? getExtendedAgentForParent(agent.agentId, user) : null;
     result.push({
       id: agent.agentId,
       keyId: agent.keyId,
@@ -214,6 +247,8 @@ function listAgentsForUser(user) {
       agentVersion: agent.agentVersion || '',
       buildCommit: agent.buildCommit || '',
       agentType: agent.agentType || 'primary',
+      parentAgentId: agent.parentAgentId || '',
+      attachedExtended: summarizeAttachedExtended(attachedExt),
       capabilities: Array.isArray(agent.capabilities) ? agent.capabilities : [],
       agyVersion: agent.agyVersion,
       ownerUsername: agent.ownerUsername,
@@ -241,7 +276,9 @@ function listAgentsForUser(user) {
       defaultCwd: k.lastAgentInfo.defaultCwd || '',
       agentVersion: k.lastAgentInfo.agentVersion || '',
       buildCommit: k.lastAgentInfo.buildCommit || '',
-      agentType: k.lastAgentInfo.agentType || 'primary',
+      agentType: k.lastAgentInfo.agentType || k.agentType || 'primary',
+      parentAgentId: k.lastAgentInfo.parentAgentId || k.parentAgentId || '',
+      attachedExtended: null,
       capabilities: Array.isArray(k.lastAgentInfo.capabilities) ? k.lastAgentInfo.capabilities : [],
       agyVersion: '',
       ownerUsername: k.ownerUsername,
@@ -704,8 +741,11 @@ function attachWebSocketServer(httpServer) {
           }
         }
 
-        const rawType = String(msg.agentType || '').trim().toLowerCase();
+        const rawType = String(msg.agentType || keyRec.agentType || '').trim().toLowerCase();
         const agentType = rawType === 'extended' ? 'extended' : 'primary';
+        const parentAgentId = agentType === 'extended'
+          ? String(msg.parentAgentId || keyRec.parentAgentId || '').trim().slice(0, 120)
+          : '';
         const defaultCaps = agentType === 'extended' ? ['files'] : ['agy', 'files', 'shell'];
         const capabilities = Array.isArray(msg.capabilities)
           ? msg.capabilities.map((c) => String(c || '').trim().toLowerCase()).filter(Boolean).slice(0, 20)
@@ -718,6 +758,7 @@ function attachWebSocketServer(httpServer) {
           ownerUsername: keyRec.ownerUsername,
           ownerRole: keyRec.ownerRole,
           agentType,
+          parentAgentId,
           capabilities,
           name: String(msg.name || keyRec.name || msg.hostname || (agentType === 'extended' ? 'Extended Agent' : 'PC Agent')).slice(0, 80),
           hostname: String(msg.hostname || 'unknown').slice(0, 80),
@@ -1053,6 +1094,8 @@ module.exports = {
   getEventsForUser,
   getAgentForUser,
   getConnectedAgentById: (agentId) => connectedAgents.get(agentId) || null,
+  getExtendedAgentForParent,
+  summarizeAttachedExtended,
   listAgentsForUser,
   callRpc,
   startRemoteChatRun,

@@ -2,6 +2,17 @@
 
 Mọi thay đổi quan trọng của **Antigravity Web Portal & MyAI PC Agent** đều được ghi nhận tại đây và tự động đính kèm vào phần mô tả của **GitHub Releases**.
 
+## [v1.4.1] - 2026-12-29
+
+### 🐛 Sửa lỗi Android APK & Nâng cấp kiến trúc 1-1 (`Agent A` ⟵ `Extended Agent B`)
+- **Khắc phục triệt để lỗi cài APK không hiện icon / nút Mở trên Android:** Sửa sai tên category trong `AndroidManifest.xml` từ `CATEGORY_LAUNCHER` sang chuẩn `android.intent.category.LAUNCHER` và bọc khởi tạo `WebView` an toàn.
+- **Giao diện chọn & gắn trực tiếp vào 1 Agent chính (Agent A) ngay trên Android App & Desktop Extended:**
+  - Đăng nhập `hotrogiaiphapso.info` → tải danh sách **Agent A** của tài khoản → chọn đúng 1 **Agent A** + chọn thư mục **Workspace** trên điện thoại → bấm **🔗 Gắn & Kết nối vào Agent A**.
+  - Thêm nút **🔌 Quét OTG** ngay trên màn hình chính Android để kiểm tra thiết bị USB cắm qua cổng OTG và xin quyền USB trực tiếp.
+- **Tự động hợp nhất 1-1 trên Server (`parentAgentId`):** Khi chat trên **Agent A**, Server tự động kích hoạt cầu nối với **Extended Agent B** đang gắn vào A (không cần chọn tay lại mỗi lần), và hiển thị trực quan `Agent A ⟵ Extended B` trên `/agents`.
+
+---
+
 ## [v1.4.0] - 2026-12-29
 
 ### 📱 Extended Agent (Android APK & Desktop EXE) + Server Unified Bridge (A ↔ B)

@@ -368,6 +368,12 @@
         const commitBadge = a.buildCommit ? `<span class="pill pill-muted">${escapeHtml(a.buildCommit)}</span>` : '';
         const hasUpd = !a.isLocal && !isExt && a.online && latestTag && (!ver || isNewerSemver(latestTag, ver));
         const capsText = isExt && Array.isArray(a.capabilities) && a.capabilities.length ? ` • Tools: ${a.capabilities.join(', ')}` : '';
+        const boundExtHtml = !isExt && a.attachedExtended
+          ? `<div class="item-sub" style="color:var(--accent);font-weight:600;">⟵ 🔗 Đang gắn Extended (B): ${platformIcon(a.attachedExtended.platform, false, 'extended')} ${escapeHtml(a.attachedExtended.name)} • Workspace: ${escapeHtml(a.attachedExtended.defaultCwd || '')}</div>`
+          : '';
+        const parentNoteHtml = isExt && a.parentAgentId
+          ? `<div class="item-sub" style="color:var(--accent);font-weight:600;">🔗 Gắn vào Agent A: <code>${escapeHtml(a.parentAgentId)}</code></div>`
+          : '';
         const row = document.createElement('div');
         row.className = `item-card${a.id === state.currentAgentId ? ' selected' : ''}`;
         row.innerHTML = `
@@ -383,6 +389,8 @@
             </div>
             <div class="item-sub">${escapeHtml(a.user || '')}@${escapeHtml(a.hostname || '')} • ${escapeHtml(a.platform || '')}${a.arch ? '/' + escapeHtml(a.arch) : ''}${memTxt}${batTxt}${escapeHtml(capsText)}</div>
             ${a.defaultCwd ? `<div class="item-sub">Workspace: ${escapeHtml(a.defaultCwd)}</div>` : ''}
+            ${boundExtHtml}
+            ${parentNoteHtml}
           </div>
           <div class="item-actions">
             ${!a.isLocal && !isExt && a.online ? `<button type="button" class="btn ${hasUpd ? 'btn-primary' : 'btn-ghost'} btn-xs btn-self-upd" title="Tải bản mới từ GitHub Release (xác thực SHA-256) và tự khởi động lại Agent">⬆ ${hasUpd ? 'Cập nhật ngay' : 'Cập nhật'}</button>` : ''}
