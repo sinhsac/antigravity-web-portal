@@ -88,9 +88,11 @@
     return `${m}m`;
   }
 
-  function platformIcon(p, isLocal = false) {
+  function platformIcon(p, isLocal = false, agentType = 'primary') {
     if (isLocal) return '🖥';
     const s = String(p || '').toLowerCase();
+    if (s.includes('android')) return '📱';
+    if (agentType === 'extended') return '🔗';
     if (s.includes('win')) return '🪟';
     if (s.includes('darwin') || s.includes('mac')) return '🍎';
     if (s.includes('linux')) return '🐧';
@@ -315,7 +317,7 @@
   // ============================================================
 
   function setAgentsTab(tab, pushUrl = true) {
-    let valid = ['agents', 'preview', 'keys', 'logs', 'notify'].includes(tab) ? tab : 'agents';
+    let valid = ['agents', 'extended', 'downloads', 'preview', 'keys', 'logs', 'notify'].includes(tab) ? tab : 'agents';
     if (valid === 'notify' && !state.isAdmin) valid = 'agents';
     state.activeTab = valid;
     document.querySelectorAll('.sub-tab[data-tab]').forEach((b) => {
@@ -358,10 +360,14 @@
       const list = card.querySelector('.item-list');
 
       for (const a of state.agents) {
-        const ico = platformIcon(a.platform, a.isLocal);
+        const isExt = a.agentType === 'extended';
+        const ico = platformIcon(a.platform, a.isLocal, a.agentType);
         const memTxt = a.metrics?.memoryPercent !== undefined ? ` • RAM ${a.metrics.memoryPercent}%` : '';
+        const batTxt = a.metrics?.batteryPercent !== undefined ? ` • 🔋 ${a.metrics.batteryPercent}%` : '';
         const ver = a.agentVersion ? (a.agentVersion.startsWith('v') ? a.agentVersion : `v${a.agentVersion}`) : '';
-        const hasUpd = !a.isLocal && a.online && latestTag && (!ver || isNewerSemver(latestTag, ver));
+        const commitBadge = a.buildCommit ? `<span class="pill pill-muted">${escapeHtml(a.buildCommit)}</span>` : '';
+        const hasUpd = !a.isLocal && !isExt && a.online && latestTag && (!ver || isNewerSemver(latestTag, ver));
+        const capsText = isExt && Array.isArray(a.capabilities) && a.capabilities.length ? ` • Tools: ${a.capabilities.join(', ')}` : '';
         const row = document.createElement('div');
         row.className = `item-card${a.id === state.currentAgentId ? ' selected' : ''}`;
         row.innerHTML = `
@@ -369,20 +375,32 @@
             <div class="item-title">
               <span>${ico} ${escapeHtml(a.name)}</span>
               <span class="pill ${a.online ? 'pill-green' : 'pill-muted'}">${a.online ? 'Online' : 'Offline'}</span>
+              ${isExt ? '<span class="pill pill-blue">Extended (B)</span>' : ''}
               ${ver ? `<span class="pill pill-muted">${escapeHtml(ver)}</span>` : ''}
+              ${commitBadge}
               ${hasUpd ? `<span class="pill pill-amber">✨ Có bản mới ${escapeHtml(latestTag)}</span>` : ''}
               ${a.activeRuns ? `<span class="pill pill-blue">${a.activeRuns} tác vụ đang chạy</span>` : ''}
             </div>
-            <div class="item-sub">${escapeHtml(a.user || '')}@${escapeHtml(a.hostname || '')} • ${escapeHtml(a.platform || '')}${a.arch ? '/' + escapeHtml(a.arch) : ''}${memTxt}</div>
-            ${a.defaultCwd ? `<div class="item-sub">CWD: ${escapeHtml(a.defaultCwd)}</div>` : ''}
+            <div class="item-sub">${escapeHtml(a.user || '')}@${escapeHtml(a.hostname || '')} • ${escapeHtml(a.platform || '')}${a.arch ? '/' + escapeHtml(a.arch) : ''}${memTxt}${batTxt}${escapeHtml(capsText)}</div>
+            ${a.defaultCwd ? `<div class="item-sub">Workspace: ${escapeHtml(a.defaultCwd)}</div>` : ''}
           </div>
           <div class="item-actions">
-            ${!a.isLocal && a.online ? `<button type="button" class="btn ${hasUpd ? 'btn-primary' : 'btn-ghost'} btn-xs btn-self-upd" title="Tải bản mới từ GitHub Release (xác thực SHA-256) và tự khởi động lại Agent">⬆ ${hasUpd ? 'Cập nhật ngay' : 'Cập nhật'}</button>` : ''}
-            ${a.online ? `<button type="button" class="btn btn-secondary btn-xs btn-port-preview" title="Xem ứng dụng web đang mở cổng localhost trên máy này">🌐 Port</button>` : ''}
+            ${!a.isLocal && !isExt && a.online ? `<button type="button" class="btn ${hasUpd ? 'btn-primary' : 'btn-ghost'} btn-xs btn-self-upd" title="Tải bản mới từ GitHub Release (xác thực SHA-256) và tự khởi động lại Agent">⬆ ${hasUpd ? 'Cập nhật ngay' : 'Cập nhật'}</button>` : ''}
+            ${isExt && a.online ? `<button type="button" class="btn btn-secondary btn-xs btn-open-ext-tools" title="Camera, Browser, USB OTG trực tiếp">📱 Tools</button>` : ''}
+            ${!isExt && a.online ? `<button type="button" class="btn btn-secondary btn-xs btn-port-preview" title="Xem ứng dụng web đang mở cổng localhost trên máy này">🌐 Port</button>` : ''}
             <a href="/files?agent=${encodeURIComponent(a.id)}" class="btn btn-secondary btn-xs ${!a.online ? 'hidden' : ''}">📁 Files</a>
-            <a href="/?agent=${encodeURIComponent(a.id)}" class="btn btn-primary btn-xs ${!a.online ? 'hidden' : ''}">💬 Mở Chat</a>
+            ${isExt
+              ? `<a href="/?extAgent=${encodeURIComponent(a.id)}&extCwd=${encodeURIComponent(a.defaultCwd || '')}" class="btn btn-primary btn-xs ${!a.online ? 'hidden' : ''}">🔗 Gắn làm Workspace B</a>`
+              : `<a href="/?agent=${encodeURIComponent(a.id)}" class="btn btn-primary btn-xs ${!a.online ? 'hidden' : ''}">💬 Mở Chat</a>`
+            }
           </div>
         `;
+        row.querySelector('.btn-open-ext-tools')?.addEventListener('click', () => {
+          state.currentAgentId = a.id;
+          localStorage.setItem(STORAGE_AGENT_KEY, a.id);
+          if ($('pg-agent-select')) $('pg-agent-select').value = a.id;
+          setAgentsTab('extended', true);
+        });
         row.querySelector('.btn-self-upd')?.addEventListener('click', async (e) => {
           const btn = e.currentTarget;
           if (!confirm(`Tự động cập nhật PC Agent "${a.name}" lên bản mới nhất (${latestTag || 'GitHub Release'}) và khởi động lại dịch vụ nền?`)) return;
@@ -412,6 +430,247 @@
       }
       root.innerHTML = '';
       root.appendChild(card);
+      return;
+    }
+
+    if (state.activeTab === 'extended') {
+      await loadAgents(state.currentAgentId);
+      const extOnline = state.agents.filter((a) => a.online && !a.isLocal);
+      if (!extOnline.length) {
+        root.innerHTML =
+          '<div class="pg-card"><h2 class="pg-card-title">📱 Extended Agent Tools (Camera • Browser • USB OTG)</h2><div class="muted">Chưa có Extended Agent (Android hoặc PC B) nào đang online. Hãy sang tab <b>📲 Tải App &amp; QR</b> để cài APK trên Android hoặc EXE trên PC B rồi kết nối bằng Agent Key của bạn.</div></div>';
+        return;
+      }
+      const selectedExt =
+        extOnline.find((a) => a.id === state.currentAgentId && a.agentType === 'extended') ||
+        extOnline.find((a) => a.agentType === 'extended') ||
+        extOnline.find((a) => a.id === state.currentAgentId) ||
+        extOnline[0];
+
+      const card = document.createElement('div');
+      card.style.display = 'flex';
+      card.style.flexDirection = 'column';
+      card.style.gap = '14px';
+      card.innerHTML = `
+        <section class="pg-card">
+          <div class="pg-card-head">
+            <h2 class="pg-card-title">📱 Điều khiển trực tiếp Extended Agent (Thiết bị B)</h2>
+            <select id="ext-tool-agent" class="pg-select" style="max-width:280px;">
+              ${extOnline
+                .map(
+                  (a) =>
+                    `<option value="${escapeHtml(a.id)}" ${a.id === selectedExt.id ? 'selected' : ''}>${platformIcon(a.platform, false, a.agentType)} ${escapeHtml(a.name)} (${escapeHtml(a.platform)})</option>`
+                )
+                .join('')}
+            </select>
+          </div>
+          <p class="muted" style="margin:0;font-size:12.5px;">
+            Kiểm tra nhanh Camera, Trình duyệt (Browser) và cổng USB OTG trên thiết bị B. Khi chat trên <b>Agent A</b>, chọn thiết bị B ở thanh <b>🔗 Extended Workspace</b> để AGY tự động điều khiển toàn bộ các công cụ này qua Server Bridge.
+          </p>
+        </section>
+
+        <div class="pg-grid-2" style="align-items:start;">
+          <section class="pg-card">
+            <h2 class="pg-card-title">📷 Camera Capture</h2>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <select id="ext-cam-facing" class="pg-select" style="width:140px;">
+                <option value="back">Camera sau</option>
+                <option value="front">Camera trước</option>
+              </select>
+              <button type="button" id="btn-ext-cam-list" class="btn btn-secondary btn-xs">Danh sách Camera</button>
+              <button type="button" id="btn-ext-cam-cap" class="btn btn-primary btn-xs">📸 Chụp ảnh ngay</button>
+            </div>
+            <div id="ext-cam-out" style="margin-top:10px;"></div>
+          </section>
+
+          <section class="pg-card">
+            <h2 class="pg-card-title">🌐 Browser Tool trên thiết bị B</h2>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <input id="ext-br-url" type="url" value="https://hotrogiaiphapso.info" placeholder="https://..." style="flex:1;min-width:180px;padding:7px 10px;border:1px solid var(--border-strong);border-radius:8px;background:var(--bg);color:var(--text);font-size:13px;" />
+              <button type="button" id="btn-ext-br-open" class="btn btn-secondary btn-xs">Mở URL</button>
+              <button type="button" id="btn-ext-br-fetch" class="btn btn-primary btn-xs">Fetch nội dung</button>
+              <button type="button" id="btn-ext-br-shot" class="btn btn-secondary btn-xs">Chụp WebView</button>
+            </div>
+            <pre id="ext-br-out" class="code-pre hidden" style="margin-top:10px;max-height:220px;overflow:auto;"></pre>
+          </section>
+        </div>
+
+        <section class="pg-card">
+          <div class="pg-card-head">
+            <h2 class="pg-card-title">🔌 USB OTG / Serial Devices trên thiết bị B</h2>
+            <button type="button" id="btn-ext-otg-list" class="btn btn-primary btn-xs">↻ Quét thiết bị USB OTG</button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
+            <input id="ext-otg-dev" type="text" placeholder="Device Name / COM / /dev/bus/usb/..." style="flex:1;min-width:180px;padding:7px 10px;border:1px solid var(--border-strong);border-radius:8px;background:var(--bg);color:var(--text);font-family:var(--font-mono);font-size:12.5px;" />
+            <input id="ext-otg-data" type="text" placeholder="Lệnh gửi (UTF-8, VD: AT\\r\\n)" style="flex:1;min-width:180px;padding:7px 10px;border:1px solid var(--border-strong);border-radius:8px;background:var(--bg);color:var(--text);font-family:var(--font-mono);font-size:12.5px;" />
+            <button type="button" id="btn-ext-otg-perm" class="btn btn-secondary btn-xs">Xin quyền USB</button>
+            <button type="button" id="btn-ext-otg-send" class="btn btn-primary btn-xs">▶ Gửi lệnh OTG</button>
+          </div>
+          <pre id="ext-otg-out" class="code-pre hidden" style="margin-top:10px;max-height:260px;overflow:auto;"></pre>
+        </section>
+      `;
+
+      const callExt = async (method, params = {}) => {
+        const aid = card.querySelector('#ext-tool-agent').value;
+        return apiFetch('/api/extended/rpc', {
+          method: 'POST',
+          headers: { 'X-Agent-Id': aid },
+          body: { method, params },
+        });
+      };
+
+      card.querySelector('#btn-ext-cam-list').addEventListener('click', async () => {
+        const out = card.querySelector('#ext-cam-out');
+        out.innerHTML = '<div class="muted">Đang quét camera...</div>';
+        try {
+          const r = await callExt('camera_list', {});
+          out.innerHTML = `<pre class="code-pre">${escapeHtml(JSON.stringify(r.data, null, 2))}</pre>`;
+        } catch (err) {
+          out.innerHTML = `<div class="alert-err">${escapeHtml(err.message)}</div>`;
+        }
+      });
+
+      card.querySelector('#btn-ext-cam-cap').addEventListener('click', async () => {
+        const out = card.querySelector('#ext-cam-out');
+        const facing = card.querySelector('#ext-cam-facing').value;
+        out.innerHTML = '<div class="muted">Đang chụp ảnh từ camera thiết bị B...</div>';
+        try {
+          const r = await callExt('camera_capture', { facing });
+          const d = r.data || {};
+          const imgHtml = d.previewBase64
+            ? `<img src="data:${escapeHtml(d.mimeType || 'image/jpeg')};base64,${d.previewBase64}" alt="Camera capture" style="max-width:100%;max-height:280px;border-radius:10px;border:1px solid var(--border);margin-bottom:6px;" />`
+            : '';
+          out.innerHTML = `${imgHtml}<div class="muted" style="font-size:12px;">Đã lưu tại: <code>${escapeHtml(d.path || '')}</code> (${d.size || 0} bytes)</div>`;
+        } catch (err) {
+          out.innerHTML = `<div class="alert-err">${escapeHtml(err.message)}</div>`;
+        }
+      });
+
+      const runBrowser = async (method) => {
+        const out = card.querySelector('#ext-br-out');
+        const url = card.querySelector('#ext-br-url').value.trim();
+        out.classList.remove('hidden');
+        out.textContent = `Đang chạy ${method}...`;
+        try {
+          const r = await callExt(method, { url });
+          out.textContent = JSON.stringify(r.data, null, 2).slice(0, 6000);
+        } catch (err) {
+          out.textContent = `Lỗi: ${err.message}`;
+        }
+      };
+      card.querySelector('#btn-ext-br-open').addEventListener('click', () => runBrowser('browser_open'));
+      card.querySelector('#btn-ext-br-fetch').addEventListener('click', () => runBrowser('browser_fetch'));
+      card.querySelector('#btn-ext-br-shot').addEventListener('click', () => runBrowser('browser_screenshot'));
+
+      card.querySelector('#btn-ext-otg-list').addEventListener('click', async () => {
+        const out = card.querySelector('#ext-otg-out');
+        out.classList.remove('hidden');
+        out.textContent = 'Đang quét thiết bị USB OTG...';
+        try {
+          const r = await callExt('usb_otg_list', {});
+          const devs = r.data?.devices || [];
+          if (devs.length && !card.querySelector('#ext-otg-dev').value) {
+            card.querySelector('#ext-otg-dev').value = devs[0].deviceName || devs[0].port || '';
+          }
+          out.textContent = JSON.stringify(r.data, null, 2);
+        } catch (err) {
+          out.textContent = `Lỗi: ${err.message}`;
+        }
+      });
+
+      card.querySelector('#btn-ext-otg-perm').addEventListener('click', async () => {
+        const out = card.querySelector('#ext-otg-out');
+        const deviceName = card.querySelector('#ext-otg-dev').value.trim();
+        out.classList.remove('hidden');
+        out.textContent = 'Đang yêu cầu quyền USB trên màn hình thiết bị...';
+        try {
+          const r = await callExt('usb_otg_request_permission', { deviceName });
+          out.textContent = JSON.stringify(r.data, null, 2);
+        } catch (err) {
+          out.textContent = `Lỗi: ${err.message}`;
+        }
+      });
+
+      card.querySelector('#btn-ext-otg-send').addEventListener('click', async () => {
+        const out = card.querySelector('#ext-otg-out');
+        const deviceName = card.querySelector('#ext-otg-dev').value.trim();
+        const rawText = card.querySelector('#ext-otg-data').value.replace(/\\r/g, '\r').replace(/\\n/g, '\n');
+        out.classList.remove('hidden');
+        out.textContent = 'Đang gửi dữ liệu qua cổng USB OTG...';
+        try {
+          const r = await callExt('usb_otg_send', { deviceName, dataText: rawText, readTimeoutMs: 1500 });
+          out.textContent = JSON.stringify(r.data, null, 2);
+        } catch (err) {
+          out.textContent = `Lỗi: ${err.message}`;
+        }
+      });
+
+      root.innerHTML = '';
+      root.appendChild(card);
+      return;
+    }
+
+    if (state.activeTab === 'downloads') {
+      try {
+        const rel = await apiFetch('/api/agents/release-info?force=1');
+        state.releaseInfo = rel;
+        const ver = rel.latestVersion || 'v1.4.0';
+        const sha = rel.commitSha ? ` • commit ${rel.commitSha}` : '';
+        const apkUrl = rel.apkAsset?.downloadUrl || rel.releaseUrl || 'https://github.com/sinhsac/antigravity-web-portal/releases/latest';
+        const apkName = rel.apkAsset?.name || 'MyAI-Extended-android.apk';
+        const apkMb = rel.apkAsset?.size ? `${(rel.apkAsset.size / (1024 * 1024)).toFixed(1)} MB` : '';
+        const qrSvg = window.MyAIQR ? window.MyAIQR.toSvg(apkUrl, { size: 210, margin: 4 }) : '';
+
+        const fmtAssetBtn = (asset, fallbackLabel) => {
+          if (!asset?.downloadUrl) {
+            return `<a href="${escapeHtml(rel.releaseUrl)}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">Mở GitHub Releases (${escapeHtml(fallbackLabel)}) ↗</a>`;
+          }
+          const mb = asset.size ? ` (${(asset.size / (1024 * 1024)).toFixed(1)} MB)` : '';
+          return `<a href="${escapeHtml(asset.downloadUrl)}" target="_blank" rel="noopener" class="btn btn-primary btn-sm">⬇ ${escapeHtml(asset.name)}${mb}</a>`;
+        };
+
+        root.innerHTML = `
+          <section class="pg-card">
+            <div class="pg-card-head">
+              <h2 class="pg-card-title">📲 Tải ứng dụng &amp; Quét mã QR cho Android (${escapeHtml(ver)}${escapeHtml(sha)})</h2>
+              <a href="${escapeHtml(rel.releaseUrl)}" target="_blank" rel="noopener" class="btn btn-ghost btn-xs">GitHub Release ↗</a>
+            </div>
+            <div class="pg-grid-2" style="align-items:center;">
+              <div style="display:flex;flex-direction:column;align-items:center;gap:10px;padding:14px;border:1px solid var(--border);border-radius:14px;background:var(--bg);">
+                <div style="background:#fff;padding:10px;border-radius:12px;border:1px solid #e2e8f0;line-height:0;">
+                  ${qrSvg}
+                </div>
+                <div style="font-weight:700;font-size:13.5px;text-align:center;">Quét mã QR bằng Camera điện thoại Android</div>
+                <div class="muted" style="font-size:12px;text-align:center;word-break:break-all;">${escapeHtml(apkName)} ${apkMb ? `(${apkMb})` : ''}</div>
+                <a href="${escapeHtml(apkUrl)}" target="_blank" rel="noopener" class="btn btn-primary btn-sm">⬇ Tải trực tiếp file APK</a>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:12px;">
+                <div>
+                  <h3 style="margin:0 0 6px;font-size:14.5px;">🤖 Android Extended Agent (Thiết bị B)</h3>
+                  <p class="muted" style="margin:0;font-size:12.5px;">
+                    Cài APK lên điện thoại Android để cung cấp <b>Workspace thư mục, Trình duyệt WebView, Camera &amp; USB OTG</b> cho AGY (trên máy A) điều khiển thống nhất qua Server. Không cần cài AGY trên điện thoại.
+                  </p>
+                </div>
+                <div>
+                  <h3 style="margin:0 0 6px;font-size:14.5px;">💻 Desktop Extended Agent (PC B không cài AGY)</h3>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    ${fmtAssetBtn(rel.extendedExeAsset, 'Windows Extended EXE')}
+                    ${rel.linuxExtendedAsset ? fmtAssetBtn(rel.linuxExtendedAsset, 'Linux Extended') : ''}
+                  </div>
+                </div>
+                <div>
+                  <h3 style="margin:0 0 6px;font-size:14.5px;">🖥 Primary PC Agent (Máy A có cài AGY CLI)</h3>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    ${fmtAssetBtn(rel.primaryExeAsset, 'Windows PC Agent EXE')}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        `;
+      } catch (err) {
+        root.innerHTML = `<div class="alert-err">Không tải được thông tin Release: ${escapeHtml(err.message)}</div>`;
+      }
       return;
     }
 

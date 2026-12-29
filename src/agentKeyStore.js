@@ -144,6 +144,9 @@ function updateKeyAgentInfo(keyId, agentInfo) {
     user: agentInfo.user || agentInfo.osUser || '',
     defaultCwd: agentInfo.defaultCwd,
     agentVersion: agentInfo.agentVersion || '',
+    agentType: agentInfo.agentType || 'primary',
+    capabilities: Array.isArray(agentInfo.capabilities) ? agentInfo.capabilities : [],
+    buildCommit: agentInfo.buildCommit || '',
   };
   saveStore(store);
 }

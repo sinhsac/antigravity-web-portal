@@ -2,6 +2,25 @@
 
 Mọi thay đổi quan trọng của **Antigravity Web Portal & MyAI PC Agent** đều được ghi nhận tại đây và tự động đính kèm vào phần mô tả của **GitHub Releases**.
 
+## [v1.4.0] - 2026-12-29
+
+### 📱 Extended Agent (Android APK & Desktop EXE) + Server Unified Bridge (A ↔ B)
+- **Kiến trúc thống nhất Primary Agent (A) ↔ Extended Agent (B) qua Server (`src/bridgeService.js`, `/api/bridge/extended/*`):**
+  - Cho phép chạy `agy` trên máy A (VPS hoặc PC cài `agy`) nhưng chỉ định **Workspace làm việc trên thiết bị B** (điện thoại Android hoặc máy tính B không cài `agy`).
+  - Máy chủ cấp **Bridge Token giới hạn theo từng phiên chạy (`X-Bridge-Token`)**, cô lập hoàn toàn theo chủ sở hữu tài khoản, tự động thu hồi khi phiên kết thúc.
+  - Hỗ trợ đầy đủ gọi RPC từ A → B (Files/Workspace, Browser, Camera, USB OTG, Shell) kèm kéo/đẩy file nhị phân (`/download`, `/upload`) giữa A và B.
+- **Ứng dụng Android Extended Agent (`android-extended-agent/` → APK kèm version + commit ID):**
+  - Chạy nền bền bỉ bằng `ForegroundService`, tự động kết nối lại WebSocket, ghép nối nhanh bằng tài khoản `hotrogiaiphapso.info` (`user` hoặc `admin`).
+  - Cung cấp đầy đủ công cụ gốc Android: **Workspace & Files**, **Camera2 API** (chụp ảnh camera trước/sau lưu về Workspace), **Browser WebView** (`browser_open`, `browser_fetch`, `browser_eval`, `browser_screenshot`), **USB OTG Host (`UsbManager`)** (`usb_otg_list`, xin quyền USB & gửi/nhận dữ liệu bulk OTG), và **Shell**.
+- **Desktop Extended Agent (`extended-agent/` → Windows `.exe` & Linux `.tar.gz` kèm version + commit ID):**
+  - Nhẹ, không cần cài `agy`, có Dashboard cục bộ tại `http://127.0.0.1:43125` để chọn Workspace chia sẻ cho AGY + hỗ trợ Files, Browser, Camera, Serial/USB và Shell.
+- **Web Portal nâng cấp (`/`, `/agents`):**
+  - Thêm bộ chọn **🔗 Extended Workspace (Thiết bị B)** + đường dẫn Workspace trên B ngay trong khung Chat.
+  - Thêm tab **📱 Extended Tools** để thử Camera / Browser / USB OTG trực tiếp từ Web Portal.
+  - Thêm tab **📲 Tải App & QR** hiển thị mã **QR Code quét tải APK trực tiếp** trên điện thoại kèm version & commit ID.
+
+---
+
 ## [v1.3.2] - 2026-12-29
 
 ### 🛡️ Media Guard 3 Lớp (Chống & Truy vết lỗi HTTP 400 Media trên Windows/Mac/Linux)

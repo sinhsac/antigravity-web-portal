@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: 'Existing release tag to attach macOS binary to (e.g. v1.3.2, optional)'
+        description: 'Existing release tag to attach macOS binary to (e.g. v1.4.0, optional)'
         required: false
         type: string
         default: ''
@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.label }})
+    name: Build Primary (${{ matrix.label }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -59,12 +59,15 @@ jobs:
         working-directory: agent-client
         run: python build-binary.py
 
-      - name: Package Windows .exe
+      - name: Package Windows .exe (versioned + stable alias)
         if: matrix.label == 'windows-x64'
         shell: pwsh
         run: |
+          $ver = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) { $env:GITHUB_REF_NAME } else { "v1.4.0" }
+          $sha = $env:GITHUB_SHA.Substring(0, 7)
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           Copy-Item "agent-client/dist/MyAI-Agent.exe" "release-assets/MyAI-Agent-windows-x64.exe"
+          Copy-Item "agent-client/dist/MyAI-Agent.exe" "release-assets/MyAI-Agent-windows-x64-$ver-$sha.exe"
 
       - name: Package Linux binary (.tar.gz)
         if: startsWith(matrix.label, 'linux-')
@@ -80,12 +83,113 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.artifact }}
-          path: release-assets/${{ matrix.artifact }}
+          name: primary-${{ matrix.label }}
+          path: release-assets/*
+
+  build-extended-desktop:
+    name: Build Extended (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: windows-x64
+          - os: ubuntu-24.04
+            label: linux-x64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install build dependencies
+        working-directory: extended-agent
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build Extended Agent binary
+        working-directory: extended-agent
+        env:
+          BUILD_VERSION: ${{ github.ref_name }}
+          BUILD_COMMIT: ${{ github.sha }}
+        run: python build-extended.py
+
+      - name: Package Windows Extended .exe
+        if: matrix.label == 'windows-x64'
+        shell: pwsh
+        run: |
+          $ver = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) { $env:GITHUB_REF_NAME } else { "v1.4.0" }
+          $sha = $env:GITHUB_SHA.Substring(0, 7)
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Copy-Item "extended-agent/dist/MyAI-Extended.exe" "release-assets/MyAI-Extended-windows-x64-$ver-$sha.exe"
+
+      - name: Package Linux Extended (.tar.gz)
+        if: matrix.label == 'linux-x64'
+        run: |
+          VER="${GITHUB_REF_NAME}"
+          case "$VER" in v*) ;; *) VER="v1.4.0" ;; esac
+          SHA="${GITHUB_SHA:0:7}"
+          chmod +x extended-agent/dist/MyAI-Extended
+          ./extended-agent/dist/MyAI-Extended --version
+          mkdir -p release-assets
+          tar -czf "release-assets/MyAI-Extended-linux-x64-${VER}-${SHA}.tar.gz" -C extended-agent/dist MyAI-Extended
+
+      - name: Upload Extended artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: extended-${{ matrix.label }}
+          path: release-assets/*
+
+  build-android:
+    name: Build Extended (android-apk)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Android APK (assembleRelease)
+        working-directory: android-extended-agent
+        env:
+          BUILD_VERSION: ${{ github.ref_name }}
+          BUILD_COMMIT: ${{ github.sha }}
+        run: gradle assembleRelease --no-daemon
+
+      - name: Package versioned APK
+        run: |
+          VER="${GITHUB_REF_NAME}"
+          case "$VER" in v*) ;; *) VER="v1.4.0" ;; esac
+          SHA="${GITHUB_SHA:0:7}"
+          mkdir -p release-assets
+          cp android-extended-agent/app/build/outputs/apk/release/app-release.apk \
+             "release-assets/MyAI-Extended-android-${VER}-${SHA}.apk"
+          ls -lh release-assets/
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: extended-android-apk
+          path: release-assets/*
 
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, build-extended-desktop, build-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
@@ -94,16 +198,16 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Download core platform binaries
+      - name: Download all platform binaries
         uses: actions/download-artifact@v8
         with:
           path: all-assets
           merge-multiple: true
 
-      - name: Generate SHA256SUMS.txt & structured Release Description
+      - name: Generate SHA256SUMS.txt & structured Release Description (with APK QR Code)
         run: |
           cd all-assets
-          sha256sum MyAI-Agent-* | tee SHA256SUMS.txt
+          sha256sum MyAI-* | tee SHA256SUMS.txt
           cd ..
           ls -lh all-assets/
           python3 scripts/generate-release-notes.py "${GITHUB_REF_NAME}" all-assets/SHA256SUMS.txt RELEASE_NOTES.md
@@ -112,14 +216,11 @@ jobs:
       - name: Create GitHub Release with detailed description & assets
         uses: softprops/action-gh-release@v3
         with:
-          name: "MyAI Agent & Web Portal ${{ github.ref_name }}"
+          name: "MyAI Agent & Extended Android/PC ${{ github.ref_name }}"
           body_path: RELEASE_NOTES.md
           generate_release_notes: false
           files: |
-            all-assets/MyAI-Agent-windows-x64.exe
-            all-assets/MyAI-Agent-linux-x64.tar.gz
-            all-assets/MyAI-Agent-linux-arm64.tar.gz
-            all-assets/SHA256SUMS.txt
+            all-assets/*
 
   build-macos:
     name: Build (macos-arm64)

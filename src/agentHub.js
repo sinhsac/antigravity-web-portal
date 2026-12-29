@@ -212,6 +212,9 @@ function listAgentsForUser(user) {
       user: agent.osUser,
       defaultCwd: agent.defaultCwd,
       agentVersion: agent.agentVersion || '',
+      buildCommit: agent.buildCommit || '',
+      agentType: agent.agentType || 'primary',
+      capabilities: Array.isArray(agent.capabilities) ? agent.capabilities : [],
       agyVersion: agent.agyVersion,
       ownerUsername: agent.ownerUsername,
       online: true,
@@ -237,6 +240,9 @@ function listAgentsForUser(user) {
       user: k.lastAgentInfo.user || '',
       defaultCwd: k.lastAgentInfo.defaultCwd || '',
       agentVersion: k.lastAgentInfo.agentVersion || '',
+      buildCommit: k.lastAgentInfo.buildCommit || '',
+      agentType: k.lastAgentInfo.agentType || 'primary',
+      capabilities: Array.isArray(k.lastAgentInfo.capabilities) ? k.lastAgentInfo.capabilities : [],
       agyVersion: '',
       ownerUsername: k.ownerUsername,
       online: false,
@@ -698,13 +704,22 @@ function attachWebSocketServer(httpServer) {
           }
         }
 
+        const rawType = String(msg.agentType || '').trim().toLowerCase();
+        const agentType = rawType === 'extended' ? 'extended' : 'primary';
+        const defaultCaps = agentType === 'extended' ? ['files'] : ['agy', 'files', 'shell'];
+        const capabilities = Array.isArray(msg.capabilities)
+          ? msg.capabilities.map((c) => String(c || '').trim().toLowerCase()).filter(Boolean).slice(0, 20)
+          : defaultCaps;
+
         authedAgent = {
           agentId,
           keyId: keyRec.id,
           ownerUserId: keyRec.ownerUserId,
           ownerUsername: keyRec.ownerUsername,
           ownerRole: keyRec.ownerRole,
-          name: String(msg.name || keyRec.name || msg.hostname || 'PC Agent').slice(0, 80),
+          agentType,
+          capabilities,
+          name: String(msg.name || keyRec.name || msg.hostname || (agentType === 'extended' ? 'Extended Agent' : 'PC Agent')).slice(0, 80),
           hostname: String(msg.hostname || 'unknown').slice(0, 80),
           platform: String(msg.platform || 'unknown').slice(0, 32),
           arch: String(msg.arch || '').slice(0, 24),
@@ -712,6 +727,7 @@ function attachWebSocketServer(httpServer) {
           osUser: String(msg.user || '').slice(0, 64),
           defaultCwd: String(msg.defaultCwd || '').slice(0, 260),
           agentVersion: String(msg.agentVersion || '').slice(0, 32),
+          buildCommit: String(msg.buildCommit || '').slice(0, 24),
           agyVersion: String(msg.agyVersion || '').slice(0, 64),
           remoteIp: String(remoteIp),
           connectedAt: new Date().toISOString(),
@@ -1036,6 +1052,7 @@ module.exports = {
   recordEvent,
   getEventsForUser,
   getAgentForUser,
+  getConnectedAgentById: (agentId) => connectedAgents.get(agentId) || null,
   listAgentsForUser,
   callRpc,
   startRemoteChatRun,

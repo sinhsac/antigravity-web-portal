@@ -16,6 +16,7 @@ const systemService = require('./src/systemService');
 const systemExtService = require('./src/systemExtService');
 const agentKeyStore = require('./src/agentKeyStore');
 const agentHub = require('./src/agentHub');
+const bridgeService = require('./src/bridgeService');
 const notifyService = require('./src/notifyService');
 const queueAndCron = require('./src/queueAndCronService');
 const p2psyncService = require('./src/p2psyncService');
@@ -71,10 +72,11 @@ function getRequestedAgentId(req) {
     '';
   const clean = String(raw).trim();
   if (clean) return clean;
-  // Default to 'local' for admin; non-admin defaults to their first online remote agent
+  // Default to 'local' for admin; non-admin defaults to their first online primary agent (or any online agent)
   if (auth.isAdminUser(req.user)) return 'local';
   const remoteList = agentHub.listAgentsForUser(req.user);
-  const firstOnline = remoteList.find((a) => a.online);
+  const firstPrimary = remoteList.find((a) => a.online && a.agentType !== 'extended');
+  const firstOnline = firstPrimary || remoteList.find((a) => a.online);
   return firstOnline ? firstOnline.id : '';
 }
 
@@ -116,7 +118,7 @@ function resolveTargetAgent(req, res) {
 // Public Health & Auth Proxy (hotrogiaiphapso.info JWT API)
 // ============================================================
 
-const PORTAL_VERSION = '1.3.2';
+const PORTAL_VERSION = '1.4.0';
 
 app.get('/api/health', (_req, res) => {
   res.json({
@@ -244,6 +246,9 @@ app.get('/api/agents', auth.requireAuth, (req, res) => {
       user: os.userInfo().username,
       defaultCwd: config.defaultCwd,
       ownerUsername: req.user.username,
+      agentType: 'primary',
+      capabilities: ['agy', 'files', 'shell', 'pty', 'preview'],
+      agentVersion: PORTAL_VERSION,
       online: true,
       isLocal: true,
       activeRuns: agyService.listActiveRuns().length,
@@ -273,24 +278,197 @@ app.get('/api/agents/release-info', auth.requireAuth, async (req, res) => {
   }
   try {
     const ghRes = await fetch('https://api.github.com/repos/sinhsac/antigravity-web-portal/releases/latest', {
-      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'MyAI-Portal/1.3.0' },
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': `MyAI-Portal/${PORTAL_VERSION}` },
       signal: AbortSignal.timeout(8000),
     });
     const body = await ghRes.json().catch(() => ({}));
+    const rawAssets = Array.isArray(body.assets) ? body.assets : [];
+    const assets = rawAssets.map((a) => ({
+      name: String(a.name || ''),
+      size: Number(a.size || 0),
+      downloadUrl: String(a.browser_download_url || ''),
+      updatedAt: String(a.updated_at || ''),
+    }));
+    const findAsset = (re) => assets.find((a) => re.test(a.name)) || null;
+    const apkAsset = findAsset(/MyAI-Extended-android.*\.apk$/i);
+    const extendedExeAsset = findAsset(/MyAI-Extended-windows-x64.*\.exe$/i);
+    const primaryExeAsset = findAsset(/MyAI-Agent-windows-x64-v.*\.exe$/i) || findAsset(/^MyAI-Agent-windows-x64\.exe$/i);
+    const linuxExtendedAsset = findAsset(/MyAI-Extended-linux-x64.*\.tar\.gz$/i);
+    const commitMatch = (apkAsset?.name || extendedExeAsset?.name || primaryExeAsset?.name || '').match(/-([0-9a-f]{7,12})\.(?:apk|exe|tar\.gz)$/i);
+
     const info = {
-      latestVersion: String(body.tag_name || 'v1.3.0'),
+      latestVersion: String(body.tag_name || `v${PORTAL_VERSION}`),
+      commitSha: commitMatch ? commitMatch[1] : String(body.target_commitish || '').slice(0, 7),
       releaseUrl: String(body.html_url || 'https://github.com/sinhsac/antigravity-web-portal/releases/latest'),
       publishedAt: String(body.published_at || ''),
       notesPreview: String(body.body || '').slice(0, 800),
+      assets,
+      apkAsset,
+      extendedExeAsset,
+      primaryExeAsset,
+      linuxExtendedAsset,
     };
     releaseCache = { data: info, expiresAt: now + 15 * 60 * 1000 };
     res.json(info);
   } catch (err) {
     res.json({
-      latestVersion: releaseCache.data?.latestVersion || 'v1.3.0',
+      latestVersion: releaseCache.data?.latestVersion || `v${PORTAL_VERSION}`,
+      commitSha: releaseCache.data?.commitSha || '',
       releaseUrl: 'https://github.com/sinhsac/antigravity-web-portal/releases/latest',
+      assets: releaseCache.data?.assets || [],
+      apkAsset: releaseCache.data?.apkAsset || null,
+      extendedExeAsset: releaseCache.data?.extendedExeAsset || null,
+      primaryExeAsset: releaseCache.data?.primaryExeAsset || null,
+      linuxExtendedAsset: releaseCache.data?.linuxExtendedAsset || null,
       error: err.message,
     });
+  }
+});
+
+// Direct Extended Agent Tools RPC (Camera, Browser, USB OTG, Files) from Web Portal UI
+app.post('/api/extended/rpc', auth.requireAuth, async (req, res) => {
+  const target = resolveTargetAgent(req, res);
+  if (!target) return;
+  if (target.type !== 'remote') {
+    return res.status(400).json({ error: 'Vui lòng chọn một Extended Agent (Android / PC B) để gọi công cụ mở rộng.' });
+  }
+  const method = String(req.body?.method || '').trim();
+  const params = req.body?.params && typeof req.body.params === 'object' ? req.body.params : {};
+  if (!bridgeService.isAllowedExtendedMethod(method)) {
+    return res.status(400).json({ error: `Method "${method}" không được phép trên Extended Agent.` });
+  }
+  try {
+    const timeoutMs = method.startsWith('camera_') || method.startsWith('browser_') || method === 'exec_shell' ? 65000 : 30000;
+    const data = await agentHub.callRpc(target.id, method, params, timeoutMs);
+    agentHub.recordEvent({
+      level: 'info',
+      agentId: target.id,
+      agentName: target.agent.name,
+      ownerUserId: target.agent.ownerUserId,
+      ownerUsername: target.agent.ownerUsername,
+      action: `extended_${method}`,
+      message: `Thực thi ${method} trực tiếp từ Web Portal`,
+    });
+    res.json({ ok: true, method, data });
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+// ============================================================
+// Server-Side Unified Bridge: Primary Agent (A) <-> Extended Agent (B)
+// Authenticated by short-lived, run-scoped X-Bridge-Token
+// ============================================================
+
+function requireBridgeAuth(req, res, next) {
+  const token = String(req.headers['x-bridge-token'] || req.query?.bridgeToken || '').trim();
+  const sess = bridgeService.verifyBridgeToken(token);
+  if (!sess) {
+    return res.status(401).json({ error: 'Bridge Token không hợp lệ hoặc phiên làm việc đã kết thúc.' });
+  }
+  const extAgent = agentHub.getConnectedAgentById(sess.extendedAgentId);
+  if (!extAgent || (extAgent.ownerUserId !== sess.ownerUserId && extAgent.ownerUsername !== sess.ownerUsername)) {
+    return res.status(503).json({ error: `Extended Agent "${sess.extendedAgentName}" hiện đang offline.` });
+  }
+  req.bridgeSession = sess;
+  req.extendedAgent = extAgent;
+  return next();
+}
+
+app.get('/api/bridge/extended/info', requireBridgeAuth, (req, res) => {
+  const s = req.bridgeSession;
+  const a = req.extendedAgent;
+  res.json({
+    extendedAgentId: s.extendedAgentId,
+    name: a.name,
+    platform: a.platform,
+    agentType: a.agentType,
+    agentVersion: a.agentVersion,
+    buildCommit: a.buildCommit,
+    capabilities: a.capabilities,
+    defaultCwd: s.extendedCwd || a.defaultCwd,
+    online: true,
+  });
+});
+
+app.post('/api/bridge/extended/rpc', requireBridgeAuth, async (req, res) => {
+  const method = String(req.body?.method || '').trim();
+  const params = req.body?.params && typeof req.body.params === 'object' ? { ...req.body.params } : {};
+  if (!bridgeService.isAllowedExtendedMethod(method)) {
+    return res.status(400).json({ error: `Method "${method}" không được phép qua Extended Bridge.` });
+  }
+
+  const sess = req.bridgeSession;
+  if (!params.path && !params.dir && !params.cwd && sess.extendedCwd) {
+    if (method === 'list_files') params.path = sess.extendedCwd;
+    if (method === 'search_files' || method === 'camera_capture' || method === 'browser_screenshot') params.dir = sess.extendedCwd;
+    if (method === 'exec_shell') params.cwd = sess.extendedCwd;
+  }
+
+  try {
+    const timeoutMs = method.startsWith('camera_') || method.startsWith('browser_') || method === 'exec_shell' ? 70000 : 35000;
+    const data = await agentHub.callRpc(sess.extendedAgentId, method, params, timeoutMs);
+    agentHub.recordEvent({
+      level: 'info',
+      agentId: sess.extendedAgentId,
+      agentName: req.extendedAgent.name,
+      ownerUserId: sess.ownerUserId,
+      ownerUsername: sess.ownerUsername,
+      action: `bridge_${method}`,
+      message: `Agent A (${sess.primaryAgentId}) → ${method} trên ${req.extendedAgent.name}`,
+    });
+    res.json({ ok: true, method, data });
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
+  }
+});
+
+app.get('/api/bridge/extended/download', requireBridgeAuth, async (req, res) => {
+  const filePath = String(req.query.path || '').trim();
+  if (!filePath) return res.status(400).json({ error: 'Thiếu tham số path.' });
+  const agentId = req.bridgeSession.extendedAgentId;
+  try {
+    let offset = 0;
+    const chunkLen = 1024 * 1024;
+    let headersSent = false;
+    while (true) {
+      const part = await agentHub.callRpc(agentId, 'read_file_chunk', { path: filePath, offset, length: chunkLen }, 30000);
+      const buf = Buffer.from(String(part.dataBase64 || ''), 'base64');
+      if (!headersSent) {
+        headersSent = true;
+        res.setHeader('Content-Type', 'application/octet-stream');
+        if (typeof part.totalSize === 'number') res.setHeader('Content-Length', String(part.totalSize));
+        res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(part.filename || 'file')}"`);
+      }
+      if (buf.length > 0) res.write(buf);
+      offset += buf.length;
+      if (part.eof || buf.length === 0) break;
+    }
+    return res.end();
+  } catch (err) {
+    if (!res.headersSent) res.status(err.statusCode || 400).json({ error: err.message });
+    else res.end();
+  }
+});
+
+app.post('/api/bridge/extended/upload', requireBridgeAuth, async (req, res) => {
+  const { dir, filename, dataBase64 } = req.body || {};
+  const sess = req.bridgeSession;
+  try {
+    const data = await agentHub.callRpc(
+      sess.extendedAgentId,
+      'upload_file',
+      {
+        targetDir: dir || sess.extendedCwd || req.extendedAgent.defaultCwd || '',
+        filename,
+        dataBase64,
+        isChatAttachment: false,
+      },
+      35000
+    );
+    res.status(201).json({ ok: true, data });
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message });
   }
 });
 
@@ -915,6 +1093,12 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
   const target = resolveTargetAgent(req, res);
   if (!target) return;
 
+  if (target.type === 'remote' && target.agent.agentType === 'extended') {
+    return res.status(400).json({
+      error: `"${target.agent.name}" là Extended Agent (không cài agy). Hãy chọn một máy cài agy làm AI Engine (Agent A) và gắn "${target.agent.name}" ở mục Workspace mở rộng (Agent B).`,
+    });
+  }
+
   const {
     prompt,
     conversationId,
@@ -923,17 +1107,41 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
     effort,
     cwd,
     disableSlashCommands,
+    extendedAgentId,
+    extendedCwd,
   } = req.body || {};
 
   if (!prompt || !String(prompt).trim()) {
     return res.status(400).json({ error: 'Prompt không được để trống.' });
   }
 
+  let effectivePrompt = String(prompt);
+  let bridge = null;
+  if (extendedAgentId && String(extendedAgentId).trim()) {
+    const extId = String(extendedAgentId).trim();
+    const extAgent = agentHub.getAgentForUser(extId, req.user);
+    if (!extAgent) {
+      return res.status(503).json({
+        error: 'Extended Agent đã liên kết hiện đang offline hoặc không thuộc tài khoản của bạn.',
+      });
+    }
+    const proto = req.headers['x-forwarded-proto'] === 'https' || req.secure ? 'https' : 'http';
+    const host = req.headers.host || 'myai.hotrogiaiphapso.info';
+    bridge = bridgeService.createBridgeSession({
+      user: req.user,
+      primaryAgentId: target.id,
+      extendedAgent: extAgent,
+      extendedCwd: String(extendedCwd || extAgent.defaultCwd || '').trim(),
+      portalBaseUrl: `${proto}://${host}`,
+    });
+    effectivePrompt = `${effectivePrompt}\n${bridge.promptContext}`;
+  }
+
   if (target.type === 'remote') {
     let run;
     try {
       run = await agentHub.startRemoteChatRun(target.id, {
-        prompt: String(prompt),
+        prompt: effectivePrompt,
         conversationId: conversationId || '',
         model: model || '',
         mode: mode || config.defaultMode,
@@ -941,6 +1149,7 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
         cwd: cwd || target.agent.defaultCwd || '',
         disableSlashCommands: Boolean(disableSlashCommands),
       });
+      if (bridge) bridgeService.bindRunIdToBridge(bridge.tokenHash, run.runId);
     } catch (err) {
       return res.status(err.statusCode || 500).json({ error: err.message });
     }
@@ -950,7 +1159,7 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
   let run;
   try {
     run = agyService.startChatRun({
-      prompt: String(prompt),
+      prompt: effectivePrompt,
       conversationId: conversationId || '',
       model: model || config.defaultModel,
       mode: mode || config.defaultMode,
@@ -959,6 +1168,7 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
       disableSlashCommands: Boolean(disableSlashCommands),
       authToken: req.authToken,
     });
+    if (bridge) bridgeService.bindRunIdToBridge(bridge.tokenHash, run.runId);
   } catch (err) {
     return res.status(err.statusCode || 400).json({ error: err.message });
   }
@@ -2088,6 +2298,8 @@ function setupBackendAutoReload() {
 // Create HTTP server, attach WebSocket Agent Hub at /agent/ws & start Queue/Cron Engine
 const server = http.createServer(app);
 agentHub.attachWebSocketServer(server);
+agyService.onLocalRunFinished(({ runId }) => bridgeService.revokeBridgeByRunId(runId));
+agentHub.onRemoteRunFinished(({ runId }) => bridgeService.revokeBridgeByRunId(runId));
 queueAndCron.initQueueAndCronEngine();
 p2psyncService.initP2PSyncEngine();
 setupBackendAutoReload();

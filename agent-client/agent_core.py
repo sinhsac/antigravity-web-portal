@@ -36,7 +36,7 @@ import media_guard
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 
-AGENT_VERSION = "1.3.2"
+AGENT_VERSION = "1.4.0"
 GITHUB_RELEASES_API = "https://api.github.com/repos/sinhsac/antigravity-web-portal/releases/latest"
 GITHUB_RELEASES_PAGE = "https://github.com/sinhsac/antigravity-web-portal/releases/latest"
 

@@ -1,12 +1,14 @@
 (() => {
   'use strict';
 
-  const FRONTEND_VERSION = '1.3.2';
+  const FRONTEND_VERSION = '1.4.0';
   const STORAGE_TOKEN_KEY = 'myai_jwt_token';
   const STORAGE_PREFS_KEY = 'myai_ui_prefs';
   const STORAGE_LAST_CONV_KEY = 'myai_last_conv_id';
   const STORAGE_THEME_KEY = 'myai_theme';
   const STORAGE_AGENT_KEY = 'myai_selected_agent';
+  const STORAGE_EXT_AGENT_KEY = 'myai_selected_ext_agent';
+  const STORAGE_EXT_CWD_KEY = 'myai_selected_ext_cwd';
 
   const state = {
     token: localStorage.getItem(STORAGE_TOKEN_KEY) || '',
@@ -14,6 +16,8 @@
     isAdmin: false,
     agents: [],
     currentAgentId: localStorage.getItem(STORAGE_AGENT_KEY) || '',
+    extendedAgentId: localStorage.getItem(STORAGE_EXT_AGENT_KEY) || '',
+    extendedCwd: localStorage.getItem(STORAGE_EXT_CWD_KEY) || '',
     agentsModalTab: 'agents',
     lastCreatedKey: null,
     pollTick: 0,
@@ -115,6 +119,11 @@
     codeViewerCode: $('code-viewer-code'),
     btnCodeViewerCopy: $('btn-code-viewer-copy'),
     selectAgent: $('select-agent'),
+    selectExtAgent: $('select-ext-agent'),
+    extBridgeBar: $('ext-bridge-bar'),
+    extBridgeLabel: $('ext-bridge-label'),
+    inputExtCwd: $('input-ext-cwd'),
+    btnExtClear: $('btn-ext-clear'),
     selectCwd: $('select-cwd'),
     selectModel: $('select-model'),
     selectMode: $('select-mode'),
@@ -438,9 +447,11 @@
     }
   }
 
-  function platformIcon(p, isLocal = false) {
+  function platformIcon(p, isLocal = false, agentType = 'primary') {
     if (isLocal) return '🖥';
     const s = String(p || '').toLowerCase();
+    if (s.includes('android')) return '📱';
+    if (agentType === 'extended') return '🔗';
     if (s.includes('win')) return '🪟';
     if (s.includes('darwin') || s.includes('mac')) return '🍎';
     if (s.includes('linux')) return '🐧';
@@ -450,6 +461,7 @@
   function platformTag(p, isLocal = false) {
     if (isLocal) return '';
     const s = String(p || '').toLowerCase();
+    if (s.includes('android')) return 'Android';
     if (s.includes('win')) return 'Win';
     if (s.includes('darwin') || s.includes('mac')) return 'Mac';
     if (s.includes('linux')) return 'Linux';
@@ -458,20 +470,60 @@
 
   function formatAgentOptionText(a) {
     const dot = a.online ? '🟢' : '⚪';
-    const ico = platformIcon(a.platform, a.isLocal);
+    const ico = platformIcon(a.platform, a.isLocal, a.agentType);
+    const extTag = a.agentType === 'extended' ? ' [Ext]' : '';
     const suffix = a.online ? (a.activeRuns ? ` (${a.activeRuns})` : '') : ' (offline)';
-    return `${dot} ${ico} ${a.name}${suffix}`;
+    return `${dot} ${ico} ${a.name}${extTag}${suffix}`;
+  }
+
+  function renderExtendedBridgeUi() {
+    const extList = state.agents.filter((a) => a.agentType === 'extended' || (!a.isLocal && a.id !== state.currentAgentId));
+    if (els.selectExtAgent) {
+      const opts = ['<option value="">🔗 B: Không liên kết</option>'];
+      for (const a of extList) {
+        const dot = a.online ? '🟢' : '⚪';
+        const ico = platformIcon(a.platform, a.isLocal, a.agentType);
+        const tag = a.agentType === 'extended' ? 'Extended' : 'PC B';
+        opts.push(
+          `<option value="${escapeHtml(a.id)}" ${!a.online ? 'disabled' : ''}>${dot} ${ico} ${escapeHtml(a.name)} (${tag})${a.online ? '' : ' offline'}</option>`
+        );
+      }
+      els.selectExtAgent.innerHTML = opts.join('');
+      const validExt = extList.find((a) => a.id === state.extendedAgentId && a.online);
+      if (!validExt && state.extendedAgentId) {
+        state.extendedAgentId = '';
+        localStorage.removeItem(STORAGE_EXT_AGENT_KEY);
+      }
+      els.selectExtAgent.value = state.extendedAgentId || '';
+    }
+
+    const activeExt = state.agents.find((a) => a.id === state.extendedAgentId && a.online);
+    if (els.extBridgeBar) {
+      if (activeExt) {
+        els.extBridgeBar.classList.remove('hidden');
+        const caps = (activeExt.capabilities || []).join(', ');
+        if (els.extBridgeLabel) {
+          els.extBridgeLabel.textContent = `🔗 B: ${platformIcon(activeExt.platform, false, activeExt.agentType)} ${activeExt.name}${caps ? ` (${caps})` : ''}`;
+        }
+        if (els.inputExtCwd && !els.inputExtCwd.value) {
+          els.inputExtCwd.value = state.extendedCwd || activeExt.defaultCwd || '';
+        }
+      } else {
+        els.extBridgeBar.classList.add('hidden');
+      }
+    }
   }
 
   function renderAgentSelectors() {
-    const opts = state.agents.length
-      ? state.agents
+    const primaryAgents = state.agents.filter((a) => a.agentType !== 'extended');
+    const opts = primaryAgents.length
+      ? primaryAgents
           .map(
             (a) =>
               `<option value="${escapeHtml(a.id)}" ${!a.online ? 'disabled' : ''}>${escapeHtml(formatAgentOptionText(a))}</option>`
           )
           .join('')
-      : '<option value="">Chưa có PC Agent online</option>';
+      : '<option value="">Chưa có Primary Agent online</option>';
 
     if (els.selectAgentSidebar) {
       els.selectAgentSidebar.innerHTML = opts;
@@ -483,15 +535,15 @@
     }
     if (els.sheetAgentChips) {
       els.sheetAgentChips.innerHTML = '';
-      if (!state.agents.length) {
-        els.sheetAgentChips.innerHTML = '<span class="muted" style="font-size:12.5px;">Chưa có PC Agent online</span>';
+      if (!primaryAgents.length) {
+        els.sheetAgentChips.innerHTML = '<span class="muted" style="font-size:12.5px;">Chưa có Primary Agent online</span>';
       } else {
-        for (const a of state.agents) {
+        for (const a of primaryAgents) {
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = `sheet-chip${a.id === state.currentAgentId ? ' active' : ''}`;
           btn.disabled = !a.online;
-          const ico = platformIcon(a.platform, a.isLocal);
+          const ico = platformIcon(a.platform, a.isLocal, a.agentType);
           const dot = a.online ? '🟢' : '⚪';
           btn.textContent = `${dot} ${ico} ${a.name}${a.activeRuns ? ` (${a.activeRuns})` : ''}`;
           btn.addEventListener('click', () => {
@@ -502,6 +554,7 @@
         }
       }
     }
+    renderExtendedBridgeUi();
     updateMobileMetaPill();
   }
 
@@ -540,10 +593,10 @@
     try {
       const data = await apiFetch('/api/agents');
       state.agents = data.agents || [];
-      const onlineList = state.agents.filter((a) => a.online);
-      const stillValid = keepSelection && onlineList.some((a) => a.id === state.currentAgentId);
+      const primaryOnline = state.agents.filter((a) => a.online && a.agentType !== 'extended');
+      const stillValid = keepSelection && primaryOnline.some((a) => a.id === state.currentAgentId);
       if (!stillValid) {
-        const preferred = onlineList.find((a) => a.id === 'local') || onlineList[0];
+        const preferred = primaryOnline.find((a) => a.id === 'local') || primaryOnline[0];
         state.currentAgentId = preferred ? preferred.id : '';
         if (state.currentAgentId) {
           localStorage.setItem(STORAGE_AGENT_KEY, state.currentAgentId);
@@ -591,11 +644,21 @@
 
     const qp = new URLSearchParams(window.location.search);
     const paramAgent = qp.get('agent') || '';
+    const paramExtAgent = qp.get('extAgent') || '';
+    const paramExtCwd = qp.get('extCwd') || '';
     const paramCwd = qp.get('cwd') || '';
     const paramPrompt = qp.get('prompt') || '';
     if (paramAgent) {
       state.currentAgentId = paramAgent;
       localStorage.setItem(STORAGE_AGENT_KEY, paramAgent);
+    }
+    if (paramExtAgent) {
+      state.extendedAgentId = paramExtAgent;
+      localStorage.setItem(STORAGE_EXT_AGENT_KEY, paramExtAgent);
+      if (paramExtCwd) {
+        state.extendedCwd = paramExtCwd;
+        localStorage.setItem(STORAGE_EXT_CWD_KEY, paramExtCwd);
+      }
     }
 
     const saved = loadLocalPrefs();
@@ -2622,6 +2685,8 @@
         mode: els.selectMode.value,
         effort: els.selectEffort.value,
         cwd: els.selectCwd.value,
+        extendedAgentId: state.extendedAgentId || '',
+        extendedCwd: (els.inputExtCwd?.value || state.extendedCwd || '').trim(),
       },
       {
         prompt,
@@ -2987,6 +3052,41 @@
 
   document.querySelectorAll('.terminal-presets .chip[data-cmd]').forEach((chip) => {
     chip.addEventListener('click', () => execTerminalCmd(chip.dataset.cmd));
+  });
+
+  els.selectExtAgent?.addEventListener('change', () => {
+    const val = els.selectExtAgent.value || '';
+    state.extendedAgentId = val;
+    if (val) {
+      localStorage.setItem(STORAGE_EXT_AGENT_KEY, val);
+      const extObj = state.agents.find((a) => a.id === val);
+      state.extendedCwd = extObj?.defaultCwd || '';
+      localStorage.setItem(STORAGE_EXT_CWD_KEY, state.extendedCwd);
+      if (els.inputExtCwd) els.inputExtCwd.value = state.extendedCwd;
+      showToast(`Đã liên kết Extended Workspace (B): ${extObj?.name || val}`, 'success');
+    } else {
+      localStorage.removeItem(STORAGE_EXT_AGENT_KEY);
+      state.extendedCwd = '';
+      localStorage.removeItem(STORAGE_EXT_CWD_KEY);
+      if (els.inputExtCwd) els.inputExtCwd.value = '';
+      showToast('Đã ngắt liên kết Extended Workspace (B).', 'info');
+    }
+    renderExtendedBridgeUi();
+  });
+
+  els.inputExtCwd?.addEventListener('change', () => {
+    state.extendedCwd = els.inputExtCwd.value.trim();
+    localStorage.setItem(STORAGE_EXT_CWD_KEY, state.extendedCwd);
+  });
+
+  els.btnExtClear?.addEventListener('click', () => {
+    state.extendedAgentId = '';
+    state.extendedCwd = '';
+    localStorage.removeItem(STORAGE_EXT_AGENT_KEY);
+    localStorage.removeItem(STORAGE_EXT_CWD_KEY);
+    if (els.inputExtCwd) els.inputExtCwd.value = '';
+    renderExtendedBridgeUi();
+    showToast('Đã ngắt liên kết Extended Workspace (B).', 'info');
   });
 
   // ============================================================

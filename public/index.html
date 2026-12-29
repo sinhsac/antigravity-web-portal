@@ -185,6 +185,13 @@
               <span class="ctrl-label mobile-only">Thư mục làm việc (CWD)</span>
               <select id="select-cwd" class="ctrl-select ctrl-cwd" title="Thư mục làm việc (CWD)"></select>
             </label>
+
+            <label class="ctrl-group">
+              <span class="ctrl-label mobile-only">Extended Workspace (Thiết bị B: Android / PC B)</span>
+              <select id="select-ext-agent" class="ctrl-select ctrl-agent" title="Liên kết Extended Agent B (Android / PC không cài agy) làm Workspace mở rộng">
+                <option value="">🔗 B: Không liên kết</option>
+              </select>
+            </label>
           </div>
 
           <div class="ctrl-group">
@@ -240,6 +247,13 @@
 
       <!-- ARTIFACTS BAR (shown when conversation has artifacts) -->
       <div id="artifacts-bar" class="artifacts-bar hidden"></div>
+
+      <!-- EXTENDED WORKSPACE BRIDGE BAR (shown when linked to Extended Agent B) -->
+      <div id="ext-bridge-bar" class="artifacts-bar hidden" style="gap:8px;align-items:center;flex-wrap:wrap;background:rgba(37,99,235,0.08);border-bottom:1px solid rgba(37,99,235,0.22);">
+        <span id="ext-bridge-label" style="font-size:12.5px;font-weight:600;">🔗 Extended Workspace (B)</span>
+        <input id="input-ext-cwd" type="text" placeholder="Thư mục Workspace trên thiết bị B..." style="flex:1;min-width:180px;max-width:420px;padding:4px 8px;border:1px solid var(--border-strong);border-radius:7px;background:var(--bg);color:var(--text);font-family:var(--font-mono);font-size:12px;" />
+        <button id="btn-ext-clear" type="button" class="btn btn-ghost btn-xs" title="Ngắt liên kết Extended Workspace">✕ Ngắt B</button>
+      </div>
 
       <!-- CHAT SCROLL AREA -->
       <section id="chat-scroll" class="chat-scroll">
@@ -389,6 +403,6 @@
   <script src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/common.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
-  <script src="/app.js?v=20261229-1"></script>
+  <script src="/app.js?v=20261229-2"></script>
 </body>
 </html>

@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -109,13 +110,41 @@ def main() -> int:
     changelog_sec = extract_changelog_section(tag)
     commits_sec = collect_grouped_commits(prev_tag, tag, repo)
     sums_text = sums_file.read_text(encoding="utf-8", errors="replace").strip() if sums_file.exists() else ""
+    short_sha = (os.environ.get("GITHUB_SHA") or run_git(["rev-parse", "--short", "HEAD"]) or "")[:7]
+
+    asset_names: List[str] = []
+    for line in sums_text.splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2:
+            asset_names.append(parts[-1].lstrip("*./"))
+
+    apk_name = next((n for n in asset_names if n.endswith(".apk")), "")
+    ext_win_name = next((n for n in asset_names if "Extended-windows" in n and n.endswith(".exe")), "")
+    ext_linux_name = next((n for n in asset_names if "Extended-linux" in n and n.endswith(".tar.gz")), "")
+    pri_win_name = next((n for n in asset_names if "Agent-windows-x64-v" in n and n.endswith(".exe")), "MyAI-Agent-windows-x64.exe")
 
     lines: List[str] = [
-        f"## MyAI PC Agent & Antigravity Web Portal `{tag}`",
+        f"## MyAI PC Agent & Extended Android/PC `{tag}` (`{short_sha}`)",
         "",
-        "Bản phát hành thực thi độc lập (**không cần cài đặt Python**) giúp kết nối máy tính cá nhân / máy chủ (Windows, macOS, Linux x64 & ARM64) có cài `agy` lên **Antigravity Web Portal** qua đường hầm WebSocket bảo mật.",
+        "Bản phát hành thực thi độc lập (**không cần cài đặt Python**) gồm cả **Primary PC Agent (máy A cài `agy`)** và **Extended Agent (Android APK / PC B không cài `agy`)** giao tiếp thống nhất qua MyAI Server.",
         "",
     ]
+
+    if apk_name:
+        apk_url = f"https://github.com/{repo}/releases/download/{tag}/{apk_name}"
+        qr_img = f"https://api.qrserver.com/v1/create-qr-code/?size=220x220&data={urllib.parse.quote(apk_url, safe='')}"
+        lines.extend(
+            [
+                "### 📲 Quét mã QR để tải nhanh Android Extended Agent (`.apk`)",
+                "",
+                f'<p align="left"><a href="{apk_url}"><img src="{qr_img}" alt="QR Tải Android APK {tag}" width="220" height="220" /></a></p>',
+                "",
+                f"- **Link tải APK trực tiếp:** [`{apk_name}`]({apk_url})",
+                f"- **Phiên bản / Commit:** `{tag}` (`{short_sha}`)",
+                "- Cài xong mở app → cấp quyền **All Files & Camera** → ghép nối bằng tài khoản `hotrogiaiphapso.info` (quyền `user` hoặc `admin`).",
+                "",
+            ]
+        )
 
     if changelog_sec:
         lines.extend([changelog_sec, ""])
@@ -139,12 +168,14 @@ def main() -> int:
             "",
             "### 📦 Tải bộ cài đặt theo Hệ điều hành (Prebuilt Binaries)",
             "",
-            "| Hệ điều hành / Kiến trúc | File tải về | Hướng dẫn chạy nhanh |",
+            "| Hệ điều hành / Vai trò | File tải về | Hướng dẫn chạy nhanh |",
             "| --- | --- | --- |",
-            "| **Windows 10/11 (x64)** | `MyAI-Agent-windows-x64.exe` | Nhấp đúp chạy trực tiếp — tự ẩn xuống khay System Tray (biểu tượng **AGY**) |",
-            "| **macOS (Apple Silicon M1–M4)** | `MyAI-Agent-macos-arm64.zip` | Giải nén `MyAI-Agent.app`, kéo vào `Applications` và mở (chạy gọn trên thanh Menu Bar) |",
-            "| **Linux (x86_64 — tương thích mọi CPU 64-bit, không yêu cầu AVX2)** | `MyAI-Agent-linux-x64.tar.gz` | `tar -xzf MyAI-Agent-linux-x64.tar.gz && ./MyAI-Agent` (Desktop Tray hoặc `--headless` trên Server) |",
-            "| **Linux (ARM64 — Raspberry Pi / VPS ARM)** | `MyAI-Agent-linux-arm64.tar.gz` | `tar -xzf MyAI-Agent-linux-arm64.tar.gz && ./MyAI-Agent` |",
+            f"| **📱 Android (Extended Agent B)** | `{apk_name or 'MyAI-Extended-android.apk'}` | Quét QR ở trên để tải APK — cung cấp Workspace, Files, Browser WebView, Camera & USB OTG cho AGY |",
+            f"| **🔗 Windows x64 (Extended Agent B — không cần AGY)** | `{ext_win_name or 'MyAI-Extended-windows-x64.exe'}` | Chạy trực tiếp trên máy B, mở `http://127.0.0.1:43125` để ghép nối & chọn thư mục Workspace |",
+            f"| **🔗 Linux x64 (Extended Agent B — không cần AGY)** | `{ext_linux_name or 'MyAI-Extended-linux-x64.tar.gz'}` | Giải nén và chạy `./MyAI-Extended --workspace /path/to/dir` |",
+            f"| **🖥 Windows 10/11 x64 (Primary Agent A — có AGY)** | `{pri_win_name}` (và `MyAI-Agent-windows-x64.exe`) | Nhấp đúp chạy trực tiếp — tự ẩn xuống System Tray (biểu tượng **AGY**) |",
+            "| **🐧 Linux x86_64 (Primary Agent A)** | `MyAI-Agent-linux-x64.tar.gz` | `tar -xzf MyAI-Agent-linux-x64.tar.gz && ./MyAI-Agent` |",
+            "| **🐧 Linux ARM64 (Primary Agent A)** | `MyAI-Agent-linux-arm64.tar.gz` | `tar -xzf MyAI-Agent-linux-arm64.tar.gz && ./MyAI-Agent` |",
             "",
             "> **💡 Nâng cấp nhanh 1 chạm (từ bản v1.3.0+):** Mở trang **`/agents`** trên Web Portal → bấm nút **⬆ Cập nhật ngay** cạnh máy cần nâng cấp (hoặc bấm **🔄 Cập nhật** trên Dashboard cục bộ `http://127.0.0.1:43120`). Agent sẽ tự tải bản mới, đối chiếu mã băm SHA-256 và tự khởi động lại.",
             "",
