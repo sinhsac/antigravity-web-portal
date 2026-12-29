@@ -2,6 +2,17 @@
 
 Mọi thay đổi quan trọng của **Antigravity Web Portal & MyAI PC Agent** đều được ghi nhận tại đây và tự động đính kèm vào phần mô tả của **GitHub Releases**.
 
+## [v1.5.0] - 2026-12-29
+
+### 🚀 Streamable HTTP MCP Server (`myai-extended` — `/api/mcp/extended`)
+- **Chuyển giao tiếp `AGY (Agent A)` ↔ `Extended Agent (B)` sang chuẩn MCP Streamable HTTP (2025-03-26):**
+  - Bỏ hoàn toàn việc nhồi lệnh `curl` & token dài dòng vào prompt.
+  - Cung cấp 9 MCP tool gốc cho `agy`: `extended_status`, `extended_list_files`, `extended_read_file` *(tự trả ảnh multimodal nếu là PNG/JPG/WEBP/GIF)*, `extended_write_file`, `extended_file_ops`, `extended_camera_capture` *(trả ảnh chụp camera trực tiếp vào context)*, `extended_browser` *(open/fetch/eval/screenshot trả ảnh trực tiếp)*, `extended_usb_otg` *(list/request_permission/send)* và `extended_shell`.
+  - Xác thực cô lập theo từng Agent A (`X-Agent-Key` cho PC Agent A hoặc `X-Local-Mcp-Token` loopback cho Local Server) và tự động ánh xạ đúng Extended Agent B đang gắn 1-1.
+- **Tự động đăng ký MCP vào `agy`:** Cả Local Server (`server.js`) và PC Agent A (`agent-client/agent_core.py`) tự động chạy `agy mcp add --type http ... myai-extended` để `agy` nhận bộ tool `extended_*` ngay lập tức mà không cần cấu hình tay.
+
+---
+
 ## [v1.4.2] - 2026-12-29
 
 ### 🐛 Sửa lỗi trạng thái OFFLINE & giật màn hình trên Extended Agent

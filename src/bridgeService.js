@@ -8,6 +8,34 @@ const REVOKE_GRACE_MS = 60 * 1000;        // 60s grace after run ends
 // Active run-scoped bridge tokens indexed by sha256(token)
 const sessionsByHash = new Map();
 const hashByRunId = new Map();
+// Active extended workspace selection per primaryAgentId (used by Streamable HTTP MCP server)
+const activeContextByPrimary = new Map();
+
+function setActiveExtendedContext(primaryAgentId, ctx) {
+  const pid = String(primaryAgentId || '').trim();
+  if (!pid) return;
+  if (!ctx || !ctx.extendedAgentId) {
+    activeContextByPrimary.delete(pid);
+    return;
+  }
+  activeContextByPrimary.set(pid, {
+    extendedAgentId: String(ctx.extendedAgentId).trim(),
+    extendedCwd: String(ctx.extendedCwd || '').trim(),
+    updatedAt: Date.now(),
+  });
+}
+
+function getActiveExtendedContext(primaryAgentId) {
+  const pid = String(primaryAgentId || '').trim();
+  if (!pid) return null;
+  const entry = activeContextByPrimary.get(pid);
+  if (!entry) return null;
+  if (Date.now() - entry.updatedAt > BRIDGE_TTL_MS) {
+    activeContextByPrimary.delete(pid);
+    return null;
+  }
+  return entry;
+}
 
 const ALLOWED_EXTENDED_METHODS = new Set([
   'get_system_info',
@@ -141,7 +169,7 @@ function isAllowedExtendedMethod(method) {
   return ALLOWED_EXTENDED_METHODS.has(String(method || '').trim());
 }
 
-function buildExtendedPromptContext({ bridgeUrl, token, extendedAgent, extendedCwd }) {
+function buildExtendedPromptContext({ extendedAgent, extendedCwd }) {
   const caps = Array.isArray(extendedAgent.capabilities) && extendedAgent.capabilities.length
     ? extendedAgent.capabilities.join(', ')
     : 'files, browser, camera, usb_otg, shell';
@@ -149,33 +177,16 @@ function buildExtendedPromptContext({ bridgeUrl, token, extendedAgent, extendedC
 
   return [
     '',
-    '[EXTENDED AGENT WORKSPACE — LIÊN KẾT THỐNG NHẤT QUA MYAI SERVER]',
-    `Thiết bị đích (Extended Agent B): ${extendedAgent.name} | OS: ${extendedAgent.platform || 'unknown'}${ver ? ` | Build: ${ver}` : ''}`,
-    `Thư mục Workspace đang chọn trên thiết bị B: ${extendedCwd || '(mặc định của thiết bị B)'}`,
-    `Capabilities hỗ trợ trên thiết bị B: ${caps}`,
-    `Server Bridge Base URL: ${bridgeUrl}`,
-    `Bridge Token (chỉ có hiệu lực trong phiên này, gắn header X-Bridge-Token): ${token}`,
-    '',
-    'CÁCH THAO TÁC TRỰC TIẾP TRÊN THIẾT BỊ B (dùng run_command gọi curl hoặc python urllib):',
-    `1. Gọi RPC hợp nhất: POST ${bridgeUrl}/rpc`,
-    `   Header: X-Bridge-Token: ${token}`,
-    '   Body JSON: {"method": "<tên_method>", "params": {...}}',
-    '   Các method hỗ trợ:',
-    '   - Files/Workspace: get_system_info, list_files ({path}), read_file_preview ({path}), write_file_content ({path, content}), create_file ({dir, name, content}), mkdir_path ({dir, name}), rename_path ({oldPath, newPath}), delete_path ({path}), search_files ({dir, q})',
-    '   - Browser trên B: browser_open ({url}), browser_fetch ({url, method, headers, body}), browser_eval ({script}), browser_screenshot ({url, dir})',
-    '   - Camera trên B: camera_list ({}), camera_capture ({facing: "back"|"front", dir})',
-    '   - USB OTG trên B: usb_otg_list ({}), usb_otg_request_permission ({deviceName}), usb_otg_send ({deviceName, dataText|dataHex, readTimeoutMs, baudRate})',
-    '   - Shell trên B: exec_shell ({command, cwd})',
-    `2. Kéo file / ảnh chụp từ B về máy hiện tại (để dùng read_file xem ảnh trực tiếp):`,
-    `   curl -sS -H "X-Bridge-Token: ${token}" "${bridgeUrl}/download?path=<URL_ENCODED_PATH_ON_B>" -o /tmp/from_b_file`,
-    `3. Đẩy file từ máy hiện tại lên Workspace trên B:`,
-    `   POST ${bridgeUrl}/upload với JSON {"dir": "<dir_on_B>", "filename": "<name>", "dataBase64": "<base64>"}`,
-    'QUY TẮC: Mọi thao tác đọc/ghi file, chụp ảnh camera, duyệt web, chạy lệnh OTG cho yêu cầu của người dùng trong lượt này phải hướng tới Workspace trên thiết bị B thông qua Server Bridge ở trên.',
+    '[EXTENDED AGENT WORKSPACE — MCP NATIVE]',
+    `Thiết bị đích (Extended Agent B): ${extendedAgent.name} (${extendedAgent.platform || 'unknown'}${ver ? ` • ${ver}` : ''}) | Workspace: ${extendedCwd || '(mặc định của B)'} | Tools: ${caps}.`,
+    'Hãy sử dụng trực tiếp các MCP tools `extended_*` (`extended_status`, `extended_list_files`, `extended_read_file`, `extended_write_file`, `extended_file_ops`, `extended_camera_capture`, `extended_browser`, `extended_usb_otg`, `extended_shell`) để thao tác trực tiếp trên thiết bị B.',
   ].join('\n');
 }
 
 module.exports = {
   ALLOWED_EXTENDED_METHODS,
+  setActiveExtendedContext,
+  getActiveExtendedContext,
   createBridgeSession,
   bindRunIdToBridge,
   revokeBridgeByRunId,

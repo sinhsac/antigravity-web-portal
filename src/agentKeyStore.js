@@ -117,6 +117,22 @@ function listKeysForUser(user) {
     .map(sanitizeKeyForClient);
 }
 
+function lookupPlainKey(plainKey) {
+  const raw = String(plainKey || '').trim();
+  if (!raw.startsWith('agyk_') || raw.length < 30) return null;
+
+  const incomingHashBuf = Buffer.from(hashKey(raw), 'hex');
+  const store = loadStore();
+  for (const rec of store.keys) {
+    if (rec.revoked || !rec.hash) continue;
+    const storedBuf = Buffer.from(rec.hash, 'hex');
+    if (storedBuf.length === incomingHashBuf.length && crypto.timingSafeEqual(storedBuf, incomingHashBuf)) {
+      return sanitizeKeyForClient(rec);
+    }
+  }
+  return null;
+}
+
 function verifyPlainKey(plainKey) {
   const raw = String(plainKey || '').trim();
   if (!raw.startsWith('agyk_') || raw.length < 30) return null;
@@ -176,6 +192,7 @@ function revokeKey(keyId, user) {
 module.exports = {
   createKey,
   listKeysForUser,
+  lookupPlainKey,
   verifyPlainKey,
   updateKeyAgentInfo,
   revokeKey,

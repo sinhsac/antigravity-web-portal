@@ -36,7 +36,7 @@ import media_guard
 IS_WINDOWS = sys.platform.startswith("win")
 IS_MAC = sys.platform == "darwin"
 
-AGENT_VERSION = "1.4.2"
+AGENT_VERSION = "1.5.0"
 GITHUB_RELEASES_API = "https://api.github.com/repos/sinhsac/antigravity-web-portal/releases/latest"
 GITHUB_RELEASES_PAGE = "https://github.com/sinhsac/antigravity-web-portal/releases/latest"
 
@@ -298,6 +298,8 @@ class AgentRuntime:
         self._run_event_sink: Optional[Callable[[str, int, str, Dict[str, Any]], None]] = None
         self.transfer_mgr = agent_ext.ChunkedTransferManager(APP_DIR, events)
         self.pty_mgr = agent_ext.PtySessionManager(events)
+        self._last_mcp_sig = ""
+        self.sync_extended_mcp_registration()
 
     def set_pty_event_sink(self, sink: Callable[[str, str, Dict[str, Any]], None]) -> None:
         self.pty_mgr.set_event_sink(sink)
@@ -348,6 +350,56 @@ class AgentRuntime:
     def update_config(self, new_cfg: Dict[str, Any]) -> None:
         self.config = new_cfg
         self._models_cache = {"data": None, "expires": 0.0}
+        self.sync_extended_mcp_registration()
+
+    def sync_extended_mcp_registration(self) -> None:
+        """Auto-register the Streamable HTTP MCP server (`myai-extended`) inside local `agy` CLI."""
+        key = str(self.config.get("agent_key") or "").strip()
+        if not key:
+            return
+        portal = str(self.config.get("portal_url") or "").strip().rstrip("/")
+        if not portal:
+            ws_url = str(self.config.get("server_url") or "").strip()
+            portal = ws_url.replace("wss://", "https://").replace("ws://", "http://").split("/agent/ws")[0].rstrip("/")
+        if not portal.startswith(("http://", "https://")):
+            return
+        mcp_url = f"{portal}/api/mcp/extended"
+        sig = f"{mcp_url}|{key}"
+        if sig == self._last_mcp_sig:
+            return
+        self._last_mcp_sig = sig
+
+        def _register() -> None:
+            try:
+                agy_bin = self.config.get("agy_bin") or detect_agy_bin()
+                cmd = [
+                    agy_bin,
+                    "mcp",
+                    "add",
+                    "--type",
+                    "http",
+                    "--header",
+                    f"X-Agent-Key: {key}",
+                    "myai-extended",
+                    mcp_url,
+                ]
+                proc = subprocess.run(
+                    cmd,
+                    env=self._agy_env(),
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    **subprocess_hidden_kwargs(),
+                )
+                if proc.returncode == 0:
+                    self.events.log("info", "mcp_sync", f"Đã tự động gắn MCP myai-extended ({mcp_url}) vào agy")
+                else:
+                    err = (proc.stderr or proc.stdout or "").strip()[:180]
+                    self.events.log("warn", "mcp_sync", f"Không thể tự gắn MCP vào agy: {err}")
+            except Exception as e:
+                self.events.log("warn", "mcp_sync", f"Bỏ qua đồng bộ MCP: {e}")
+
+        threading.Thread(target=_register, daemon=True).start()
 
     def _agy_env(self) -> Dict[str, str]:
         env = dict(os.environ)

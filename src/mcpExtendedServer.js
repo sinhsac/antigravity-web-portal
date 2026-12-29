@@ -1,0 +1,614 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { execFile } = require('child_process');
+const config = require('./config');
+const agentKeyStore = require('./agentKeyStore');
+const agentHub = require('./agentHub');
+const bridgeService = require('./bridgeService');
+
+const MCP_PROTOCOL_VERSION = '2025-03-26';
+const LOCAL_SECRET_FILE = path.join(config.dataDir, 'local_mcp_secret');
+
+const IMAGE_MIME_BY_EXT = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+};
+
+let cachedLocalSecret = '';
+
+function getOrCreateLocalMcpSecret() {
+  if (cachedLocalSecret) return cachedLocalSecret;
+  fs.mkdirSync(config.dataDir, { recursive: true, mode: 0o750 });
+  if (fs.existsSync(LOCAL_SECRET_FILE)) {
+    const existing = fs.readFileSync(LOCAL_SECRET_FILE, 'utf8').trim();
+    if (existing.length >= 32) {
+      cachedLocalSecret = existing;
+      return cachedLocalSecret;
+    }
+  }
+  const secret = `lmcp_${crypto.randomBytes(24).toString('hex')}`;
+  fs.writeFileSync(LOCAL_SECRET_FILE, secret + '\n', { mode: 0o600 });
+  cachedLocalSecret = secret;
+  return cachedLocalSecret;
+}
+
+function isLoopbackReq(req) {
+  const ip = String(req.socket?.remoteAddress || req.ip || '').trim();
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+}
+
+function timingSafeStrEq(a, b) {
+  const ba = Buffer.from(String(a || ''));
+  const bb = Buffer.from(String(b || ''));
+  if (ba.length === 0 || ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+function authenticateMcpRequest(req) {
+  const localHdr = String(req.headers['x-local-mcp-token'] || '').trim();
+  if (localHdr && isLoopbackReq(req)) {
+    const expected = getOrCreateLocalMcpSecret();
+    if (timingSafeStrEq(localHdr, expected)) {
+      return {
+        ok: true,
+        parentAgentId: 'local',
+        allowAdminLocal: true,
+        ownerUserId: null,
+        ownerUsername: null,
+      };
+    }
+    return { ok: false, status: 401, error: 'Invalid X-Local-Mcp-Token' };
+  }
+
+  let key = String(req.headers['x-agent-key'] || '').trim();
+  if (!key) {
+    const authHdr = String(req.headers.authorization || '').trim();
+    if (authHdr.startsWith('Bearer agyk_')) {
+      key = authHdr.slice(7).trim();
+    }
+  }
+  if (!key) {
+    return { ok: false, status: 401, error: 'Missing X-Agent-Key or X-Local-Mcp-Token header' };
+  }
+
+  const keyRec = agentKeyStore.lookupPlainKey(key);
+  if (!keyRec) {
+    return { ok: false, status: 401, error: 'Invalid or revoked Agent Key' };
+  }
+  if (!config.allowRemoteUsers && keyRec.ownerRole !== 'admin') {
+    return { ok: false, status: 403, error: 'Admin-only mode enabled' };
+  }
+
+  return {
+    ok: true,
+    parentAgentId: `remote:${keyRec.id}`,
+    allowAdminLocal: false,
+    ownerUserId: keyRec.ownerUserId,
+    ownerUsername: keyRec.ownerUsername,
+  };
+}
+
+function resolveExtendedTarget(authCtx) {
+  const override = bridgeService.getActiveExtendedContext(authCtx.parentAgentId);
+  if (override && override.extendedAgentId) {
+    const ag = agentHub.getConnectedAgentById(override.extendedAgentId);
+    if (ag) {
+      const ownerOk = authCtx.allowAdminLocal
+        ? ag.ownerRole === 'admin'
+        : ag.ownerUserId === authCtx.ownerUserId || ag.ownerUsername === authCtx.ownerUsername;
+      if (ownerOk) {
+        return {
+          agent: ag,
+          workspaceCwd: override.extendedCwd || ag.defaultCwd || '',
+        };
+      }
+    }
+  }
+
+  const ag = agentHub.findExtendedAgentForMcp(authCtx);
+  if (!ag) return null;
+  return {
+    agent: ag,
+    workspaceCwd: ag.defaultCwd || '',
+  };
+}
+
+const TOOL_DEFINITIONS = [
+  {
+    name: 'extended_status',
+    description:
+      'Get live status, device model, OS, battery, active workspace directory, and capabilities of the Extended Device (Android phone or Device B) currently attached to this Agent.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    name: 'extended_list_files',
+    description:
+      'List files and directories on the attached Extended Device (Android/PC B). Defaults to the active workspace directory if path is omitted.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Directory path on Extended Device B (optional, defaults to active workspace).' },
+      },
+    },
+  },
+  {
+    name: 'extended_read_file',
+    description:
+      'Read a file from the attached Extended Device (Android/PC B). For image files (PNG/JPG/WEBP/GIF <= 4MB), returns the image directly for visual inspection; otherwise returns UTF-8 text.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Absolute or workspace-relative file path on Extended Device B.' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'extended_write_file',
+    description: 'Write or create a UTF-8 text file on the attached Extended Device (Android/PC B).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Target file path on Extended Device B.' },
+        content: { type: 'string', description: 'Full UTF-8 text content to write.' },
+      },
+      required: ['path', 'content'],
+    },
+  },
+  {
+    name: 'extended_file_ops',
+    description: 'Perform file/folder operations on the attached Extended Device B: mkdir, rename, delete, or search.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['mkdir', 'rename', 'delete', 'search'], description: 'Operation to perform.' },
+        dir: { type: 'string', description: 'Base directory (for mkdir or search; defaults to active workspace).' },
+        name: { type: 'string', description: 'New folder name (for mkdir).' },
+        oldPath: { type: 'string', description: 'Existing path (for rename).' },
+        newPath: { type: 'string', description: 'Destination path (for rename).' },
+        path: { type: 'string', description: 'Target path to delete (for delete).' },
+        query: { type: 'string', description: 'Filename search query (for search).' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'extended_camera_capture',
+    description:
+      'List available cameras or capture a photo directly from the attached Extended Device (Android phone / PC B) camera. When capturing, saves the JPEG in workspace and returns the image directly for visual inspection.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['capture', 'list'], description: 'Defaults to capture.' },
+        facing: { type: 'string', enum: ['back', 'front'], description: 'Camera lens facing (default: back).' },
+        dir: { type: 'string', description: 'Directory to save photo into (optional, defaults to active workspace).' },
+      },
+    },
+  },
+  {
+    name: 'extended_browser',
+    description:
+      'Control the browser / WebView on the attached Extended Device (Android / PC B): open a URL, fetch HTTP content, evaluate JavaScript in the WebView, or take a WebView screenshot (returned directly as an image).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['open', 'fetch', 'eval', 'screenshot'], description: 'Browser action to run on Device B.' },
+        url: { type: 'string', description: 'Target http(s) URL (for open, fetch, or optional for screenshot).' },
+        method: { type: 'string', description: 'HTTP method for fetch (default: GET).' },
+        body: { type: 'string', description: 'Optional request body for fetch.' },
+        script: { type: 'string', description: 'JavaScript code to run in WebView (for eval).' },
+        dir: { type: 'string', description: 'Directory to save screenshot into (optional).' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'extended_usb_otg',
+    description:
+      'Inspect and interact with USB OTG / Serial devices plugged into the attached Extended Device (Android USB OTG Host or PC B serial port): list devices, request Android USB permission, or send/receive text/hex data.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'request_permission', 'send'], description: 'USB OTG action.' },
+        deviceName: { type: 'string', description: 'USB device path or COM port name (optional; defaults to first connected device).' },
+        dataText: { type: 'string', description: 'UTF-8 text payload to transmit (for send).' },
+        dataHex: { type: 'string', description: 'Hex-encoded bytes to transmit, e.g. "01020a" (for send).' },
+        readTimeoutMs: { type: 'number', description: 'Read timeout in milliseconds (default: 1500).' },
+        baudRate: { type: 'number', description: 'Baud rate for desktop serial ports (default: 115200).' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'extended_shell',
+    description: 'Execute a shell command on the attached Extended Device (Android sh or PC B shell) inside its workspace.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'Shell command to execute.' },
+        cwd: { type: 'string', description: 'Working directory on Extended Device B (optional, defaults to active workspace).' },
+      },
+      required: ['command'],
+    },
+  },
+];
+
+async function executeToolCall(authCtx, toolName, args = {}) {
+  const target = resolveExtendedTarget(authCtx);
+  if (!target) {
+    return {
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: `Không có Extended Agent (Android / PC B) nào đang online gắn với Agent này (${authCtx.parentAgentId}). Hãy mở app MyAI Extended trên điện thoại/PC B và kết nối vào Agent này.`,
+        },
+      ],
+    };
+  }
+
+  const { agent, workspaceCwd } = target;
+  const aid = agent.agentId;
+  const record = (action, msg) => {
+    agentHub.recordEvent({
+      level: 'info',
+      agentId: aid,
+      agentName: agent.name,
+      ownerUserId: agent.ownerUserId,
+      ownerUsername: agent.ownerUsername,
+      action: `mcp_${action}`,
+      message: msg,
+    });
+  };
+
+  try {
+    if (toolName === 'extended_status') {
+      const info = await agentHub.callRpc(aid, 'get_system_info', {}, 20000);
+      return {
+        isError: false,
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                connected: true,
+                agentId: aid,
+                name: agent.name,
+                platform: agent.platform,
+                agentVersion: agent.agentVersion,
+                buildCommit: agent.buildCommit,
+                parentAgentId: agent.parentAgentId,
+                activeWorkspace: workspaceCwd,
+                capabilities: agent.capabilities,
+                systemInfo: info,
+              },
+              null,
+              2
+            ),
+          },
+        ],
+      };
+    }
+
+    if (toolName === 'extended_list_files') {
+      const dir = String(args.path || workspaceCwd || '').trim();
+      const data = await agentHub.callRpc(aid, 'list_files', { path: dir }, 20000);
+      record('list_files', `MCP list_files ${dir || '(workspace)'}`);
+      return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+    }
+
+    if (toolName === 'extended_read_file') {
+      const fp = String(args.path || '').trim();
+      if (!fp) throw new Error('Thiếu tham số path.');
+      const ext = path.extname(fp).toLowerCase();
+      const imgMime = IMAGE_MIME_BY_EXT[ext];
+      if (imgMime) {
+        // Pull binary image in chunks (up to 4MB) and return native MCP image content!
+        const chunks = [];
+        let offset = 0;
+        let totalSize = 0;
+        while (offset < 4 * 1024 * 1024) {
+          const part = await agentHub.callRpc(aid, 'read_file_chunk', { path: fp, offset, length: 1024 * 1024 }, 25000);
+          totalSize = Number(part.totalSize || 0);
+          if (totalSize > 4 * 1024 * 1024) {
+            throw new Error(`Ảnh quá lớn để trả trực tiếp qua MCP (${(totalSize / 1048576).toFixed(1)}MB > 4MB).`);
+          }
+          const buf = Buffer.from(String(part.dataBase64 || ''), 'base64');
+          if (buf.length > 0) chunks.push(buf);
+          offset += buf.length;
+          if (part.eof || buf.length === 0) break;
+        }
+        const fullBuf = Buffer.concat(chunks);
+        record('read_file', `MCP read image ${path.basename(fp)} (${fullBuf.length}B)`);
+        return {
+          isError: false,
+          content: [
+            { type: 'text', text: `Image loaded from Extended Device "${agent.name}": ${fp} (${fullBuf.length} bytes)` },
+            { type: 'image', data: fullBuf.toString('base64'), mimeType: imgMime },
+          ],
+        };
+      }
+
+      const data = await agentHub.callRpc(aid, 'read_file_preview', { path: fp }, 20000);
+      record('read_file', `MCP read_file ${path.basename(fp)}`);
+      return {
+        isError: false,
+        content: [
+          {
+            type: 'text',
+            text: `File: ${data.path} (${data.size} bytes${data.truncated ? ', truncated' : ''})\n---\n${data.content || ''}`,
+          },
+        ],
+      };
+    }
+
+    if (toolName === 'extended_write_file') {
+      const fp = String(args.path || '').trim();
+      if (!fp) throw new Error('Thiếu tham số path.');
+      const data = await agentHub.callRpc(aid, 'write_file_content', { path: fp, content: String(args.content ?? '') }, 25000);
+      record('write_file', `MCP write_file ${path.basename(fp)}`);
+      return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+    }
+
+    if (toolName === 'extended_file_ops') {
+      const action = String(args.action || '').trim();
+      let data;
+      if (action === 'mkdir') {
+        data = await agentHub.callRpc(aid, 'mkdir_path', { dir: args.dir || workspaceCwd, name: args.name }, 20000);
+      } else if (action === 'rename') {
+        data = await agentHub.callRpc(aid, 'rename_path', { oldPath: args.oldPath, newPath: args.newPath }, 20000);
+      } else if (action === 'delete') {
+        data = await agentHub.callRpc(aid, 'delete_path', { path: args.path }, 20000);
+      } else if (action === 'search') {
+        data = await agentHub.callRpc(aid, 'search_files', { dir: args.dir || workspaceCwd, q: args.query || '' }, 25000);
+      } else {
+        throw new Error(`action không hợp lệ: ${action}`);
+      }
+      record(`file_${action}`, `MCP file_ops ${action}`);
+      return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+    }
+
+    if (toolName === 'extended_camera_capture') {
+      const action = String(args.action || 'capture').trim();
+      if (action === 'list') {
+        const data = await agentHub.callRpc(aid, 'camera_list', {}, 20000);
+        return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+      const facing = args.facing === 'front' ? 'front' : 'back';
+      const data = await agentHub.callRpc(aid, 'camera_capture', { facing, dir: args.dir || workspaceCwd }, 60000);
+      record('camera_capture', `MCP camera_capture (${facing}) -> ${data.filename || data.path}`);
+      const content = [
+        {
+          type: 'text',
+          text: `Đã chụp ảnh từ camera ${facing} trên "${agent.name}": ${data.path} (${data.size} bytes, ${data.width || '?'}x${data.height || '?'})`,
+        },
+      ];
+      if (data.previewBase64) {
+        content.push({
+          type: 'image',
+          data: String(data.previewBase64),
+          mimeType: String(data.mimeType || 'image/jpeg'),
+        });
+      }
+      return { isError: false, content };
+    }
+
+    if (toolName === 'extended_browser') {
+      const action = String(args.action || '').trim();
+      if (action === 'open') {
+        const data = await agentHub.callRpc(aid, 'browser_open', { url: args.url }, 20000);
+        record('browser_open', `MCP browser_open ${args.url}`);
+        return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+      if (action === 'fetch') {
+        const data = await agentHub.callRpc(
+          aid,
+          'browser_fetch',
+          { url: args.url, method: args.method || 'GET', body: args.body },
+          35000
+        );
+        record('browser_fetch', `MCP browser_fetch ${args.url}`);
+        return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+      if (action === 'eval') {
+        const data = await agentHub.callRpc(aid, 'browser_eval', { script: args.script || '' }, 25000);
+        record('browser_eval', 'MCP browser_eval');
+        return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+      }
+      if (action === 'screenshot') {
+        const data = await agentHub.callRpc(aid, 'browser_screenshot', { url: args.url || '', dir: args.dir || workspaceCwd }, 45000);
+        record('browser_screenshot', `MCP browser_screenshot -> ${data.path}`);
+        const content = [{ type: 'text', text: `WebView screenshot saved on "${agent.name}": ${data.path} (${data.size} bytes)` }];
+        if (data.previewBase64) {
+          content.push({ type: 'image', data: String(data.previewBase64), mimeType: String(data.mimeType || 'image/png') });
+        }
+        return { isError: false, content };
+      }
+      throw new Error(`action không hợp lệ: ${action}`);
+    }
+
+    if (toolName === 'extended_usb_otg') {
+      const action = String(args.action || 'list').trim();
+      let data;
+      if (action === 'list') {
+        data = await agentHub.callRpc(aid, 'usb_otg_list', {}, 20000);
+      } else if (action === 'request_permission') {
+        data = await agentHub.callRpc(aid, 'usb_otg_request_permission', { deviceName: args.deviceName || '' }, 20000);
+      } else if (action === 'send') {
+        data = await agentHub.callRpc(
+          aid,
+          'usb_otg_send',
+          {
+            deviceName: args.deviceName || '',
+            dataText: args.dataText,
+            dataHex: args.dataHex,
+            readTimeoutMs: args.readTimeoutMs || 1500,
+            baudRate: args.baudRate || 115200,
+          },
+          30000
+        );
+      } else {
+        throw new Error(`action không hợp lệ: ${action}`);
+      }
+      record(`usb_otg_${action}`, `MCP usb_otg ${action}`);
+      return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+    }
+
+    if (toolName === 'extended_shell') {
+      const cmd = String(args.command || '').trim();
+      if (!cmd) throw new Error('Thiếu tham số command.');
+      const data = await agentHub.callRpc(aid, 'exec_shell', { command: cmd, cwd: args.cwd || workspaceCwd }, 65000);
+      record('shell', `MCP shell: ${cmd.slice(0, 60)}`);
+      return { isError: false, content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+    }
+
+    return {
+      isError: true,
+      content: [{ type: 'text', text: `Unknown MCP tool: ${toolName}` }],
+    };
+  } catch (err) {
+    return {
+      isError: true,
+      content: [{ type: 'text', text: `Lỗi thực thi ${toolName} trên "${agent.name}": ${err.message}` }],
+    };
+  }
+}
+
+async function handleJsonRpcMessage(authCtx, msg) {
+  if (!msg || typeof msg !== 'object') {
+    return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
+  }
+  const { id, method, params } = msg;
+  const isNotification = id === undefined || id === null;
+
+  if (method === 'notifications/initialized' || method === 'notifications/cancelled') {
+    return null;
+  }
+  if (method === 'initialize') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: MCP_PROTOCOL_VERSION,
+        capabilities: {
+          tools: { listChanged: false },
+        },
+        serverInfo: {
+          name: 'myai-extended',
+          version: '1.5.0',
+        },
+      },
+    };
+  }
+  if (method === 'ping') {
+    return { jsonrpc: '2.0', id, result: {} };
+  }
+  if (method === 'tools/list') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        tools: TOOL_DEFINITIONS,
+      },
+    };
+  }
+  if (method === 'tools/call') {
+    const toolName = String(params?.name || '').trim();
+    const toolArgs = params?.arguments && typeof params.arguments === 'object' ? params.arguments : {};
+    const result = await executeToolCall(authCtx, toolName, toolArgs);
+    return {
+      jsonrpc: '2.0',
+      id,
+      result,
+    };
+  }
+
+  if (isNotification) return null;
+  return {
+    jsonrpc: '2.0',
+    id,
+    error: { code: -32601, message: `Method not found: ${method}` },
+  };
+}
+
+function ensureLocalAgyMcpRegistered() {
+  const secret = getOrCreateLocalMcpSecret();
+  const mcpUrl = `http://${config.host}:${config.port}/api/mcp/extended`;
+  try {
+    execFile(
+      config.agyBin,
+      ['mcp', 'add', '--type', 'http', '--header', `X-Local-Mcp-Token: ${secret}`, 'myai-extended', mcpUrl],
+      { timeout: 15000 },
+      (err, _stdout, stderr) => {
+        if (err) {
+          console.warn('[myai] Auto-register local MCP warning:', stderr?.trim() || err.message);
+        } else {
+          console.log(`[myai] Registered local AGY MCP server "myai-extended" -> ${mcpUrl}`);
+        }
+      }
+    );
+  } catch (err) {
+    console.warn('[myai] Auto-register local MCP error:', err.message);
+  }
+}
+
+function attachMcpRoutes(app) {
+  // Ensure local secret exists & register Streamable HTTP MCP in local `agy`
+  getOrCreateLocalMcpSecret();
+  ensureLocalAgyMcpRegistered();
+
+  app.post('/api/mcp/extended', async (req, res) => {
+    const authCtx = authenticateMcpRequest(req);
+    if (!authCtx.ok) {
+      return res.status(authCtx.status || 401).json({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32001, message: authCtx.error },
+      });
+    }
+
+    const body = req.body;
+    const sessionId = String(req.headers['mcp-session-id'] || crypto.randomUUID());
+    res.setHeader('Mcp-Session-Id', sessionId);
+
+    if (Array.isArray(body)) {
+      const responses = [];
+      for (const item of body) {
+        const out = await handleJsonRpcMessage(authCtx, item);
+        if (out) responses.push(out);
+      }
+      if (!responses.length) return res.status(202).end();
+      return res.status(200).json(responses);
+    }
+
+    const out = await handleJsonRpcMessage(authCtx, body);
+    if (!out) return res.status(202).end();
+    return res.status(200).json(out);
+  });
+
+  app.get('/api/mcp/extended', (req, res) => {
+    const authCtx = authenticateMcpRequest(req);
+    if (!authCtx.ok) return res.status(authCtx.status || 401).json({ error: authCtx.error });
+    // Streamable HTTP spec allows 405 if server doesn't open server-initiated GET SSE streams
+    return res.status(405).set('Allow', 'POST, DELETE').json({ error: 'Use POST for Streamable HTTP MCP JSON-RPC requests.' });
+  });
+
+  app.delete('/api/mcp/extended', (req, res) => {
+    return res.status(200).json({ ok: true });
+  });
+}
+
+module.exports = {
+  getOrCreateLocalMcpSecret,
+  attachMcpRoutes,
+  TOOL_DEFINITIONS,
+};

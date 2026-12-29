@@ -193,6 +193,34 @@ function getAgentForUser(agentId, user) {
   return agent;
 }
 
+function findExtendedAgentForMcp({ parentAgentId, ownerUserId = null, ownerUsername = null, allowAdminLocal = false }) {
+  const pid = String(parentAgentId || '').trim();
+  let exactMatch = null;
+  let fallbackOwnerExt = null;
+  let fallbackCount = 0;
+
+  for (const agent of connectedAgents.values()) {
+    if (agent.agentType !== 'extended') continue;
+    const ownerOk = allowAdminLocal
+      ? agent.ownerRole === 'admin'
+      : (ownerUserId && agent.ownerUserId === ownerUserId) || (ownerUsername && agent.ownerUsername === ownerUsername);
+    if (!ownerOk) continue;
+
+    if (pid && agent.parentAgentId === pid) {
+      if (!exactMatch || String(agent.connectedAt || '') > String(exactMatch.connectedAt || '')) {
+        exactMatch = agent;
+      }
+    }
+    fallbackCount++;
+    if (!fallbackOwnerExt || String(agent.connectedAt || '') > String(fallbackOwnerExt.connectedAt || '')) {
+      fallbackOwnerExt = agent;
+    }
+  }
+  if (exactMatch) return exactMatch;
+  if (fallbackCount === 1) return fallbackOwnerExt;
+  return null;
+}
+
 function getExtendedAgentForParent(parentAgentId, user) {
   const pid = String(parentAgentId || '').trim();
   if (!pid || !user) return null;
@@ -1095,6 +1123,7 @@ module.exports = {
   getAgentForUser,
   getConnectedAgentById: (agentId) => connectedAgents.get(agentId) || null,
   getExtendedAgentForParent,
+  findExtendedAgentForMcp,
   summarizeAttachedExtended,
   listAgentsForUser,
   callRpc,

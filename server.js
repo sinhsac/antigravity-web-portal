@@ -17,6 +17,7 @@ const systemExtService = require('./src/systemExtService');
 const agentKeyStore = require('./src/agentKeyStore');
 const agentHub = require('./src/agentHub');
 const bridgeService = require('./src/bridgeService');
+const mcpExtendedServer = require('./src/mcpExtendedServer');
 const notifyService = require('./src/notifyService');
 const queueAndCron = require('./src/queueAndCronService');
 const p2psyncService = require('./src/p2psyncService');
@@ -118,7 +119,7 @@ function resolveTargetAgent(req, res) {
 // Public Health & Auth Proxy (hotrogiaiphapso.info JWT API)
 // ============================================================
 
-const PORTAL_VERSION = '1.4.2';
+const PORTAL_VERSION = '1.5.0';
 
 app.get('/api/health', (_req, res) => {
   res.json({
@@ -359,6 +360,9 @@ app.post('/api/extended/rpc', auth.requireAuth, async (req, res) => {
 });
 
 // ============================================================
+// Attach Streamable HTTP MCP Server (/api/mcp/extended) for native AGY tool integration
+mcpExtendedServer.attachMcpRoutes(app);
+
 // Server-Side Unified Bridge: Primary Agent (A) <-> Extended Agent (B)
 // Authenticated by short-lived, run-scoped X-Bridge-Token
 // ============================================================
@@ -1149,14 +1153,21 @@ app.post('/api/chat/stream', auth.requireAuth, async (req, res) => {
   if (extAgent) {
     const proto = req.headers['x-forwarded-proto'] === 'https' || req.secure ? 'https' : 'http';
     const host = req.headers.host || 'myai.hotrogiaiphapso.info';
+    const cleanExtCwd = String(extendedCwd || extAgent.defaultCwd || '').trim();
+    bridgeService.setActiveExtendedContext(target.id, {
+      extendedAgentId: extAgent.agentId,
+      extendedCwd: cleanExtCwd,
+    });
     bridge = bridgeService.createBridgeSession({
       user: req.user,
       primaryAgentId: target.id,
       extendedAgent: extAgent,
-      extendedCwd: String(extendedCwd || extAgent.defaultCwd || '').trim(),
+      extendedCwd: cleanExtCwd,
       portalBaseUrl: `${proto}://${host}`,
     });
     effectivePrompt = `${effectivePrompt}\n${bridge.promptContext}`;
+  } else {
+    bridgeService.setActiveExtendedContext(target.id, null);
   }
 
   if (target.type === 'remote') {
