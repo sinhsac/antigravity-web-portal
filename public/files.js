@@ -49,6 +49,8 @@
     uploadInput: $('fm-upload-input'),
 
     workspaces: $('fm-workspaces'),
+    extendedSection: $('fm-extended-section'),
+    extendedList: $('fm-extended-list'),
     shortcuts: $('fm-shortcuts'),
     recentsSection: $('fm-recents-section'),
     recents: $('fm-recents'),
@@ -183,13 +185,23 @@
     return new Date(iso).toLocaleDateString('vi-VN');
   }
 
-  function platformIcon(p, isLocal = false) {
+  function platformIcon(p, isLocal = false, agentType = 'primary') {
     if (isLocal) return '🖥';
     const s = String(p || '').toLowerCase();
+    if (s.includes('android')) return '📱';
+    if (agentType === 'extended') return '🔗';
     if (s.includes('win')) return '🪟';
     if (s.includes('darwin') || s.includes('mac')) return '🍎';
     if (s.includes('linux')) return '🐧';
     return '💻';
+  }
+
+  function getCurrentAgentObj() {
+    return state.agents.find((a) => a.id === state.currentAgentId) || null;
+  }
+
+  function isCurrentAgentExtended() {
+    return getCurrentAgentObj()?.agentType === 'extended';
   }
 
   const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'bmp']);
@@ -337,28 +349,142 @@
     els.sheet.classList.add('hidden');
   }
 
+  function renderExtendedSidebar() {
+    if (!els.extendedSection || !els.extendedList) return;
+    const onlineExt = state.agents.filter((a) => a.agentType === 'extended' && a.online);
+    els.extendedSection.classList.toggle('hidden', onlineExt.length === 0);
+    els.extendedList.innerHTML = '';
+    for (const ext of onlineExt) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `fm-nav-item${state.currentAgentId === ext.id ? ' active' : ''}`;
+      btn.title = `${ext.name} — ${ext.defaultCwd || ''}`;
+      const ico = platformIcon(ext.platform, false, 'extended');
+      const wsShort = ext.defaultCwd ? ext.defaultCwd.split(/[/\\]/).filter(Boolean).pop() : 'Workspace';
+      btn.innerHTML = `<span>${ico}</span><span style="display:flex;flex-direction:column;min-width:0;line-height:1.25;"><span>${escapeHtml(ext.name)}</span><small style="opacity:.7;font-size:10.5px;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(wsShort || 'Workspace')}</small></span>`;
+      btn.addEventListener('click', () => {
+        closeSidebar();
+        switchToAgent(ext.id);
+      });
+      els.extendedList.appendChild(btn);
+    }
+  }
+
+  function syncAgentCapabilitiesUi() {
+    const isExt = isCurrentAgentExtended();
+    els.btnGitPanel?.classList.toggle('hidden', isExt);
+    els.btnZipDir?.classList.toggle('hidden', isExt);
+    if (els.btnChatCwd) {
+      els.btnChatCwd.textContent = isExt ? '💬 Chat AGY với B' : '💬 Chat tại đây';
+    }
+  }
+
+  function renderAgentDropdown() {
+    // Only show Extended Agents when they are ONLINE (hide disconnected Extended Agents completely!)
+    const visibleAgents = state.agents.filter((a) => a.agentType !== 'extended' || a.online);
+    els.agentSelect.innerHTML = visibleAgents.length
+      ? visibleAgents
+          .map((a) => {
+            const ico = platformIcon(a.platform, a.isLocal, a.agentType);
+            const extTag = a.agentType === 'extended' ? ' [Extended]' : '';
+            const label = `${a.online ? '🟢' : '⚪'} ${ico} ${a.name}${extTag}${a.online ? '' : ' (offline)'}`;
+            return `<option value="${escapeHtml(a.id)}" ${!a.online ? 'disabled' : ''}>${escapeHtml(label)}</option>`;
+          })
+          .join('')
+      : '<option value="">Không có máy online</option>';
+    if (state.currentAgentId) els.agentSelect.value = state.currentAgentId;
+    renderExtendedSidebar();
+    syncAgentCapabilitiesUi();
+  }
+
+  async function switchToAgent(nextAgentId, initialPath = '') {
+    if (!nextAgentId || nextAgentId === state.currentAgentId) return;
+    if (!checkUnsaved()) {
+      els.agentSelect.value = state.currentAgentId;
+      return;
+    }
+    state.currentAgentId = nextAgentId;
+    const nextObj = getCurrentAgentObj();
+    // Only persist Primary Agents to STORAGE_AGENT_KEY so Chat's Primary Agent A isn't overwritten by Extended B
+    if (nextObj && nextObj.agentType !== 'extended') {
+      localStorage.setItem(STORAGE_AGENT_KEY, state.currentAgentId);
+    }
+    state.activeFile = null;
+    els.studioActive.classList.add('hidden');
+    els.studioEmpty.classList.remove('hidden');
+    els.studio.classList.remove('mobile-open');
+    renderAgentDropdown();
+    await loadSystemContext(initialPath);
+  }
+
   async function loadAgents(preferredAgent) {
     const data = await apiFetch('/api/agents');
     state.agents = data.agents || [];
     const online = state.agents.filter((a) => a.online);
     const chosen =
       online.find((a) => a.id === preferredAgent) ||
+      online.find((a) => a.id === state.currentAgentId) ||
       online.find((a) => a.id === localStorage.getItem(STORAGE_AGENT_KEY)) ||
       online.find((a) => a.id === 'local') ||
+      online.find((a) => a.agentType !== 'extended') ||
       online[0];
 
     state.currentAgentId = chosen ? chosen.id : '';
-    if (state.currentAgentId) localStorage.setItem(STORAGE_AGENT_KEY, state.currentAgentId);
+    if (chosen && chosen.agentType !== 'extended') {
+      localStorage.setItem(STORAGE_AGENT_KEY, state.currentAgentId);
+    }
+    renderAgentDropdown();
+  }
 
-    els.agentSelect.innerHTML = state.agents.length
-      ? state.agents
-          .map((a) => {
-            const label = `${a.online ? '🟢' : '⚪'} ${platformIcon(a.platform, a.isLocal)} ${a.name}${a.online ? '' : ' (offline)'}`;
-            return `<option value="${escapeHtml(a.id)}" ${!a.online ? 'disabled' : ''}>${escapeHtml(label)}</option>`;
-          })
-          .join('')
-      : '<option value="">Không có máy online</option>';
-    if (state.currentAgentId) els.agentSelect.value = state.currentAgentId;
+  let agentsPoller = null;
+  async function pollAgentsQuiet() {
+    try {
+      const prevExtOnline = new Map(
+        state.agents.filter((a) => a.agentType === 'extended' && a.online).map((a) => [a.id, a.name])
+      );
+      const data = await apiFetch('/api/agents');
+      const nextAgents = data.agents || [];
+      const curStillOnline = nextAgents.some((a) => a.id === state.currentAgentId && a.online);
+      const prevCurObj = getCurrentAgentObj();
+
+      state.agents = nextAgents;
+      const nextExtOnline = new Map(
+        state.agents.filter((a) => a.agentType === 'extended' && a.online).map((a) => [a.id, a.name])
+      );
+
+      // Notify if an Extended Agent just connected
+      for (const [id, name] of nextExtOnline.entries()) {
+        if (!prevExtOnline.has(id)) {
+          showToast(`📱 Extended Agent "${name}" đã kết nối — sẵn sàng duyệt file!`, 'success');
+        }
+      }
+
+      // If currently browsing an Extended Agent that just disconnected -> gracefully fall back to Primary Agent
+      if (state.currentAgentId && !curStillOnline && prevCurObj?.agentType === 'extended') {
+        const primaryFallback =
+          state.agents.find((a) => a.online && a.id === prevCurObj.parentAgentId) ||
+          state.agents.find((a) => a.online && a.id === 'local') ||
+          state.agents.find((a) => a.online && a.agentType !== 'extended') ||
+          state.agents.find((a) => a.online);
+        showToast(`📱 Extended Agent "${prevCurObj.name}" đã ngắt kết nối — chuyển về máy chính.`, 'info');
+        state.currentAgentId = primaryFallback ? primaryFallback.id : '';
+        state.activeFile = null;
+        els.studioActive.classList.add('hidden');
+        els.studioEmpty.classList.remove('hidden');
+        els.studio.classList.remove('mobile-open');
+        renderAgentDropdown();
+        if (state.currentAgentId) {
+          await loadSystemContext('');
+        } else {
+          els.fileList.innerHTML = '<div class="fm-empty">Không có máy nào đang online.</div>';
+        }
+        return;
+      }
+
+      renderAgentDropdown();
+    } catch {
+      // ignore transient network blips
+    }
   }
 
   async function loadSystemContext(initialPath = '') {
@@ -396,9 +522,18 @@
     }
 
     const shortcuts = [];
-    if (info?.defaultCwd) shortcuts.push({ ico: '🏠', label: 'Thư mục gốc dự án', path: info.defaultCwd });
     const plat = String(info?.platform || '').toLowerCase();
-    if (!plat.includes('win')) {
+    const isAndroid = plat.includes('android');
+    if (info?.defaultCwd) {
+      shortcuts.push({ ico: '🏠', label: isAndroid ? 'Workspace Android' : 'Thư mục gốc dự án', path: info.defaultCwd });
+    }
+    if (isAndroid) {
+      shortcuts.push({ ico: '⬇', label: 'Download', path: '/storage/emulated/0/Download' });
+      shortcuts.push({ ico: '📷', label: 'DCIM (Ảnh)', path: '/storage/emulated/0/DCIM' });
+      if (info?.defaultCwd) {
+        shortcuts.push({ ico: '📸', label: 'Ảnh chụp Agent', path: `${info.defaultCwd.replace(/\/+$/, '')}/.myai-captures` });
+      }
+    } else if (!plat.includes('win')) {
       shortcuts.push({ ico: '🌐', label: '/etc/apache2', path: '/etc/apache2' });
       shortcuts.push({ ico: '📜', label: '/var/log', path: '/var/log' });
       shortcuts.push({ ico: '🗂', label: 'Root (/)', path: '/' });
@@ -971,7 +1106,7 @@
   // ============================================================
 
   async function refreshGitBadgeQuiet() {
-    if (!els.btnGitPanel || !state.currentDir) return;
+    if (!els.btnGitPanel || !state.currentDir || isCurrentAgentExtended()) return;
     try {
       const st = await apiFetch(`/api/system/git/status?cwd=${encodeURIComponent(state.currentDir)}`);
       state.gitStatus = st;
@@ -1138,15 +1273,31 @@
 
   function openInChat(dirPath, promptText = '') {
     const params = new URLSearchParams();
-    if (state.currentAgentId) params.set('agent', state.currentAgentId);
-    if (dirPath) params.set('cwd', dirPath);
+    const cur = getCurrentAgentObj();
+    if (cur && cur.agentType === 'extended') {
+      const parentId =
+        cur.parentAgentId ||
+        state.agents.find((a) => a.online && a.id === 'local')?.id ||
+        state.agents.find((a) => a.online && a.agentType !== 'extended')?.id ||
+        '';
+      if (parentId) params.set('agent', parentId);
+      params.set('extAgent', cur.id);
+      if (dirPath) params.set('extCwd', dirPath);
+    } else {
+      if (state.currentAgentId) params.set('agent', state.currentAgentId);
+      if (dirPath) params.set('cwd', dirPath);
+    }
     if (promptText) params.set('prompt', promptText);
     window.location.href = `/?${params.toString()}`;
   }
 
   function askAgyAboutFile(filePath) {
     const dir = filePath.replace(/[/\\][^/\\]+$/, '') || state.currentDir;
-    openInChat(dir, `Hãy đọc và phân tích file sau giúp tôi:\n- \`${filePath}\``);
+    const isExt = isCurrentAgentExtended();
+    const msg = isExt
+      ? `Hãy dùng MCP tool extended_read_file để đọc và phân tích file sau trên thiết bị Extended giúp tôi:\n- \`${filePath}\``
+      : `Hãy đọc và phân tích file sau giúp tôi:\n- \`${filePath}\``;
+    openInChat(dir, msg);
   }
 
   // ============================================================
@@ -1202,17 +1353,7 @@
   els.sheetBackdrop.addEventListener('click', closeSheet);
 
   els.agentSelect.addEventListener('change', async () => {
-    if (!checkUnsaved()) {
-      els.agentSelect.value = state.currentAgentId;
-      return;
-    }
-    state.currentAgentId = els.agentSelect.value;
-    localStorage.setItem(STORAGE_AGENT_KEY, state.currentAgentId);
-    state.activeFile = null;
-    els.studioActive.classList.add('hidden');
-    els.studioEmpty.classList.remove('hidden');
-    els.studio.classList.remove('mobile-open');
-    await loadSystemContext('');
+    await switchToAgent(els.agentSelect.value, '');
   });
 
   els.btnNewFolder.addEventListener('click', promptNewFolder);
@@ -1423,6 +1564,8 @@
       } else {
         showToast('Bạn chưa có PC Agent nào đang online. Hãy mở mục Agents & Keys để kết nối PC.', 'info');
       }
+      clearInterval(agentsPoller);
+      agentsPoller = setInterval(pollAgentsQuiet, 6000);
     } catch (err) {
       showToast('Không thể khởi tạo File Manager: ' + err.message, 'error');
     }
