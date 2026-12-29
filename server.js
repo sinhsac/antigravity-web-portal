@@ -118,7 +118,7 @@ function resolveTargetAgent(req, res) {
 // Public Health & Auth Proxy (hotrogiaiphapso.info JWT API)
 // ============================================================
 
-const PORTAL_VERSION = '1.4.1';
+const PORTAL_VERSION = '1.4.2';
 
 app.get('/api/health', (_req, res) => {
   res.json({

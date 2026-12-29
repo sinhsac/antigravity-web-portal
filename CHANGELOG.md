@@ -2,6 +2,19 @@
 
 Mọi thay đổi quan trọng của **Antigravity Web Portal & MyAI PC Agent** đều được ghi nhận tại đây và tự động đính kèm vào phần mô tả của **GitHub Releases**.
 
+## [v1.4.2] - 2026-12-29
+
+### 🐛 Sửa lỗi trạng thái OFFLINE & giật màn hình trên Extended Agent
+- **Sửa lỗi nhận gói bắt tay `welcome` từ WebSocket Hub:** Cả Android Extended Agent (`AgentForegroundService.kt`) và Desktop Extended Agent (`extended_agent.py`) trước đó chỉ bắt `hello_ack` trong khi server trả về `welcome`, khiến trạng thái không chuyển sang `ONLINE` dù đã kết nối.
+- **Chặn triệt để vòng lặp reconnect & giật màn hình:** Thêm `connGen` (generation counter) để bỏ qua hoàn toàn callback `onClosed`/`onFailure` từ các socket cũ đã bị thay thế, hủy timer reconnect cũ trước khi tạo mới, và gộp (coalesce) cập nhật UI Android chỉ vẽ lại khi trạng thái/log thực sự thay đổi.
+
+### ✨ Giao diện Android Extended Agent mới (Light Mode • Menu Bar 4 Tab • Nút chọn thư mục)
+- **Giao diện sáng (Light Theme) hiện đại & rõ nét:** Ép nền sáng (`#F4F7FB` + thẻ `#FFFFFF` bo góc), chữ tương phản cao, hiển thị rõ trạng thái `🟢 ONLINE` và Agent A đang gắn.
+- **Tách biệt 4 màn hình qua thanh Menu Bar dưới đáy:** `🏠 Trang chủ`, `⚙ Cấu hình` (riêng biệt), `🌐 Browser` (WebView toàn chiều cao, không làm giật trang chính) và `📋 Logs`.
+- **Nút `📂 Chọn thư mục Workspace trên máy`:** Mở trực tiếp trình chọn thư mục gốc của Android (Storage Access Framework `OpenDocumentTree`) để duyệt và chọn bất kỳ thư mục nào làm Workspace cho Agent A.
+
+---
+
 ## [v1.4.1] - 2026-12-29
 
 ### 🐛 Sửa lỗi Android APK & Nâng cấp kiến trúc 1-1 (`Agent A` ⟵ `Extended Agent B`)

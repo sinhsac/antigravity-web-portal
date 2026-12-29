@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const FRONTEND_VERSION = '1.4.1';
+  const FRONTEND_VERSION = '1.4.2';
   const STORAGE_TOKEN_KEY = 'myai_jwt_token';
   const STORAGE_PREFS_KEY = 'myai_ui_prefs';
   const STORAGE_LAST_CONV_KEY = 'myai_last_conv_id';

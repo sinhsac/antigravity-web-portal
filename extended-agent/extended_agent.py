@@ -692,7 +692,7 @@ class ExtendedWsClient:
                                 break
                             msg = json.loads(raw)
                             mtype = msg.get("type")
-                            if mtype == "hello_ack":
+                            if mtype in ("welcome", "hello_ack"):
                                 self.agent_id = msg.get("agentId", "")
                                 self.status = "online"
                                 self.status_detail = f"Online ({self.agent_id})"

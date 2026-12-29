@@ -52,6 +52,13 @@ object AgentEventLog {
         notifyListeners()
     }
 
+    fun clearLogs() {
+        synchronized(items) {
+            items.clear()
+        }
+        notifyListeners()
+    }
+
     fun recentJson(limit: Int = 100): JSONArray {
         val arr = JSONArray()
         val copy = synchronized(items) { items.take(limit.coerceIn(1, MAX_ITEMS)) }

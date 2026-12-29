@@ -23,8 +23,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class AgentForegroundService : Service() {
 
@@ -46,9 +48,14 @@ class AgentForegroundService : Service() {
     private val rpcExecutor = Executors.newCachedThreadPool()
     private val scheduler: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor()
     private val destroyed = AtomicBoolean(false)
+    private val connGen = AtomicLong(0L)
+    private val wsLock = Any()
 
     @Volatile
     private var currentWs: WebSocket? = null
+
+    @Volatile
+    private var pendingReconnect: ScheduledFuture<*>? = null
 
     @Volatile
     private var backoffMs: Long = 2000L
@@ -65,6 +72,7 @@ class AgentForegroundService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 destroyed.set(true)
+                cancelPendingReconnect()
                 closeSocket()
                 AgentEventLog.updateStatus("offline", "Đã dừng dịch vụ", "")
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -72,12 +80,17 @@ class AgentForegroundService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_RECONNECT -> {
+                destroyed.set(false)
                 backoffMs = 1500L
+                cancelPendingReconnect()
                 closeSocket()
                 connectNow()
             }
             else -> {
-                if (currentWs == null) connectNow()
+                destroyed.set(false)
+                if (currentWs == null && pendingReconnect == null) {
+                    connectNow()
+                }
             }
         }
         return START_STICKY
@@ -85,6 +98,7 @@ class AgentForegroundService : Service() {
 
     override fun onDestroy() {
         destroyed.set(true)
+        cancelPendingReconnect()
         closeSocket()
         scheduler.shutdownNow()
         rpcExecutor.shutdownNow()
@@ -140,38 +154,75 @@ class AgentForegroundService : Service() {
         }
     }
 
+    private fun cancelPendingReconnect() {
+        synchronized(wsLock) {
+            pendingReconnect?.cancel(false)
+            pendingReconnect = null
+        }
+    }
+
     private fun closeSocket() {
-        val ws = currentWs
-        currentWs = null
+        val ws: WebSocket?
+        synchronized(wsLock) {
+            connGen.incrementAndGet()
+            ws = currentWs
+            currentWs = null
+        }
         try {
             ws?.close(1000, "reconnect")
         } catch (_: Throwable) {
         }
     }
 
-    private fun scheduleReconnect() {
+    private fun scheduleReconnect(forGen: Long) {
         if (destroyed.get()) return
-        val delay = backoffMs
-        backoffMs = (backoffMs * 16 / 10).coerceAtMost(20_000L)
-        scheduler.schedule({ if (!destroyed.get()) connectNow() }, delay, TimeUnit.MILLISECONDS)
+        synchronized(wsLock) {
+            if (forGen != connGen.get()) return
+            pendingReconnect?.cancel(false)
+            val delay = backoffMs
+            backoffMs = (backoffMs * 16 / 10).coerceAtMost(20_000L)
+            pendingReconnect = scheduler.schedule({
+                synchronized(wsLock) { pendingReconnect = null }
+                if (!destroyed.get() && forGen == connGen.get()) {
+                    connectNow()
+                }
+            }, delay, TimeUnit.MILLISECONDS)
+        }
     }
 
     private fun connectNow() {
         if (destroyed.get()) return
         val cfg = AgentConfig.load(applicationContext)
         if (cfg.agentKey.isBlank() || cfg.serverUrl.isBlank()) {
-            AgentEventLog.updateStatus("unpaired", "Chưa có Agent Key — hãy ghép nối tài khoản", "")
+            AgentEventLog.updateStatus("unpaired", "Chưa cấu hình Agent Key — vào tab Cấu hình để kết nối", "")
             updateNotification("Chưa ghép nối Agent Key")
             return
         }
 
-        closeSocket()
-        AgentEventLog.updateStatus("connecting", "Đang kết nối ${cfg.serverUrl}...")
+        val myGen: Long
+        val oldWs: WebSocket?
+        synchronized(wsLock) {
+            pendingReconnect?.cancel(false)
+            pendingReconnect = null
+            oldWs = currentWs
+            currentWs = null
+            myGen = connGen.incrementAndGet()
+        }
+        try {
+            oldWs?.close(1000, "replaced")
+        } catch (_: Throwable) {
+        }
+
+        AgentEventLog.updateStatus("connecting", "Đang kết nối tới Server...")
         updateNotification("Đang kết nối...")
 
         val req = Request.Builder().url(cfg.serverUrl).build()
-        currentWs = httpClient.newWebSocket(req, object : WebSocketListener() {
+        val newWs = httpClient.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (myGen != connGen.get()) {
+                    try { webSocket.close(1000, "stale") } catch (_: Throwable) {}
+                    return
+                }
                 backoffMs = 2000L
                 val caps = JSONArray()
                     .put("files")
@@ -204,19 +255,20 @@ class AgentForegroundService : Service() {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (myGen != connGen.get()) return
                 try {
                     val msg = JSONObject(text)
                     when (msg.optString("type")) {
-                        "hello_ack" -> {
+                        "welcome", "hello_ack" -> {
                             val aid = msg.optString("agentId")
-                            val targetLabel = cfg.parentAgentName.ifBlank { cfg.parentAgentId.ifBlank { "Server" } }
-                            AgentEventLog.updateStatus("online", "Online • Gắn vào Agent A: $targetLabel", aid)
-                            AgentEventLog.log("info", "connected", "Đã kết nối & gắn vào Agent A ($targetLabel) [v${BuildConfig.AGENT_VERSION}-${BuildConfig.BUILD_COMMIT}]")
+                            val targetLabel = cfg.parentAgentName.ifBlank { cfg.parentAgentId.ifBlank { "MyAI Server" } }
+                            AgentEventLog.updateStatus("online", "Đã kết nối • Gắn vào Agent A: $targetLabel", aid)
+                            AgentEventLog.log("info", "connected", "Online → gắn vào Agent A ($targetLabel) [v${BuildConfig.AGENT_VERSION}-${BuildConfig.BUILD_COMMIT}]")
                             updateNotification("Online • Gắn vào $targetLabel")
                         }
                         "auth_error" -> {
                             val err = msg.optString("error", "Agent Key không hợp lệ")
-                            AgentEventLog.updateStatus("offline", err, "")
+                            AgentEventLog.updateStatus("offline", "Lỗi xác thực: $err", "")
                             AgentEventLog.log("error", "auth_error", err)
                             updateNotification("Lỗi xác thực: $err")
                         }
@@ -225,7 +277,7 @@ class AgentForegroundService : Service() {
                             val method = msg.optString("method")
                             val params = msg.optJSONObject("params") ?: JSONObject()
                             rpcExecutor.execute {
-                                handleRpc(webSocket, reqId, method, params)
+                                handleRpc(webSocket, myGen, reqId, method, params)
                             }
                         }
                     }
@@ -235,25 +287,41 @@ class AgentForegroundService : Service() {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (currentWs === webSocket) currentWs = null
+                // Ignore stale sockets so they NEVER overwrite ONLINE status or spawn duplicate reconnects!
+                if (myGen != connGen.get()) return
+                synchronized(wsLock) {
+                    if (currentWs === webSocket) currentWs = null
+                }
                 val reason = t.message ?: "Mất kết nối mạng"
                 AgentEventLog.updateStatus("offline", "Mất kết nối: $reason")
                 AgentEventLog.log("warn", "disconnected", "$reason — tự nối lại sau ${backoffMs / 1000}s")
                 updateNotification("Mất kết nối — đang tự nối lại...")
-                scheduleReconnect()
+                scheduleReconnect(myGen)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (currentWs === webSocket) currentWs = null
+                if (myGen != connGen.get()) return
+                synchronized(wsLock) {
+                    if (currentWs === webSocket) currentWs = null
+                }
                 if (code != 4001 && code != 4003 && !destroyed.get()) {
-                    AgentEventLog.updateStatus("offline", "Đã đóng kết nối ($code)")
-                    scheduleReconnect()
+                    AgentEventLog.updateStatus("offline", "Đóng kết nối ($code) — đang tự nối lại...")
+                    scheduleReconnect(myGen)
                 }
             }
         })
+
+        synchronized(wsLock) {
+            if (myGen == connGen.get()) {
+                currentWs = newWs
+            } else {
+                try { newWs.close(1000, "stale") } catch (_: Throwable) {}
+            }
+        }
     }
 
-    private fun handleRpc(ws: WebSocket, reqId: String, method: String, params: JSONObject) {
+    private fun handleRpc(ws: WebSocket, gen: Long, reqId: String, method: String, params: JSONObject) {
+        if (gen != connGen.get()) return
         try {
             val data = dispatcher.dispatch(method, params)
             val res = JSONObject()
